@@ -3,7 +3,7 @@
 Scripts to detect SSL/TLS inspection on Idira Endpoint Privilege Manager (EPM) service URLs. This tool helps identify if your organization's proxy or firewall is performing SSL decryption on EPM traffic, which can cause agent communication issues.
 
 **Available Scripts:**
-- `Test-EPM-SSLInspection.ps1` — PowerShell script for Windows
+- `Test-EPM-SSLInspection.ps1` — PowerShell script for Windows, macOS, and Linux (supports PowerShell 5.1 and 7.x)
 - `Test-EPM-SSLInspection.sh` — Bash script for macOS/Linux
 
 ## 📋 Table of Contents
@@ -54,8 +54,14 @@ If you see a different issuer (e.g., your organization's internal CA, Palo Alto 
 
 ## Prerequisites
 
-### Windows (PowerShell)
-- **Windows PowerShell 5.1** or **PowerShell 7+**
+### Windows (PowerShell 5.1)
+- **Windows PowerShell 5.1** (built into Windows 10/11 and Windows Server 2016+)
+- Network access to Idira EPM URLs (port 443)
+- No special permissions required
+
+### Cross-Platform (PowerShell 7.x)
+- **PowerShell 7.x** ([Download here](https://github.com/PowerShell/PowerShell/releases))
+- Available on Windows, macOS, and Linux
 - Network access to Idira EPM URLs (port 443)
 - No special permissions required
 
@@ -65,9 +71,35 @@ If you see a different issuer (e.g., your organization's internal CA, Palo Alto 
 - Network access to Idira EPM URLs (port 443)
 - No special permissions required
 
+## PowerShell Version Differences
+
+The PowerShell script automatically detects your PowerShell version and uses the appropriate method for certificate retrieval:
+
+| PowerShell Version | Certificate Retrieval Method | Platform Support |
+|--------------------|------------------------------|------------------|
+| **5.1** (Windows PowerShell) | `HttpWebRequest` + `ServicePoint.Certificate` | Windows only |
+| **7.x** (PowerShell Core) | `TcpClient` + `SslStream` | Windows, macOS, Linux |
+
+### Why Different Methods?
+
+- **PowerShell 5.1** uses the legacy `HttpWebRequest` class which provides easy access to SSL certificates via `ServicePoint.Certificate`.
+- **PowerShell 7.x** runs on .NET Core/5+, where `ServicePoint` behavior changed. The script uses `TcpClient` and `SslStream` with a compiled C# callback to reliably retrieve certificates across all platforms.
+
+Both methods produce identical results — the script handles this automatically. When you run the script, it displays which method is being used:
+
+```
+  Running on: PowerShell 7.4 (using TcpClient/SslStream)
+```
+
+or
+
+```
+  Running on: PowerShell 5.1 (using HttpWebRequest)
+```
+
 ## Installation
 
-### Windows (PowerShell)
+### Windows (PowerShell 5.1 or 7.x)
 
 1. Download the script:
    ```powershell
@@ -83,7 +115,31 @@ If you see a different issuer (e.g., your organization's internal CA, Palo Alto 
    Unblock-File -Path ".\Test-EPM-SSLInspection.ps1"
    ```
 
-### macOS/Linux (Bash)
+### macOS/Linux (PowerShell 7.x)
+
+1. Install PowerShell 7 if not already installed:
+   ```bash
+   # macOS (using Homebrew)
+   brew install powershell/tap/powershell
+   
+   # Ubuntu/Debian
+   sudo apt-get update && sudo apt-get install -y powershell
+   
+   # RHEL/CentOS/Fedora
+   sudo dnf install powershell
+   ```
+
+2. Download the script:
+   ```bash
+   git clone https://github.com/jeffvealeyCyberArk/EPMScripts.git
+   ```
+
+3. Run with PowerShell:
+   ```bash
+   pwsh "./SSL Inspection/Test-EPM-SSLInspection.ps1"
+   ```
+
+### macOS/Linux (Bash Alternative)
 
 1. Download the script:
    ```bash
@@ -105,8 +161,15 @@ If you see a different issuer (e.g., your organization's internal CA, Palo Alto 
 
 Simply run the script without parameters for a guided experience:
 
-**Windows (PowerShell):**
+**Windows (PowerShell 5.1):**
 ```powershell
+.\Test-EPM-SSLInspection.ps1
+```
+
+**Windows/macOS/Linux (PowerShell 7.x):**
+```powershell
+pwsh -File .\Test-EPM-SSLInspection.ps1
+# Or if already in a pwsh session:
 .\Test-EPM-SSLInspection.ps1
 ```
 
@@ -188,12 +251,21 @@ This will test:
 
 For automation or scripting, specify the region directly:
 
-**Windows (PowerShell):**
+**Windows (PowerShell 5.1):**
 ```powershell
 # Test a specific region
 .\Test-EPM-SSLInspection.ps1 -Region NA
 
 # Test EU region
+.\Test-EPM-SSLInspection.ps1 -Region EU
+```
+
+**Windows/macOS/Linux (PowerShell 7.x):**
+```powershell
+# Test a specific region
+pwsh -File .\Test-EPM-SSLInspection.ps1 -Region NA
+
+# Or from within a pwsh session
 .\Test-EPM-SSLInspection.ps1 -Region EU
 ```
 
@@ -305,7 +377,7 @@ If you see connection errors:
 
 ### Script Execution Policy
 
-**Windows (PowerShell):**
+**Windows (PowerShell 5.1):**
 
 If you receive an execution policy error:
 
@@ -315,6 +387,15 @@ powershell -ExecutionPolicy Bypass -File .\Test-EPM-SSLInspection.ps1
 
 # Option 2: Unblock the specific file
 Unblock-File -Path .\Test-EPM-SSLInspection.ps1
+```
+
+**Windows/macOS/Linux (PowerShell 7.x):**
+
+PowerShell 7 on non-Windows platforms typically has a more permissive execution policy by default. If needed:
+
+```powershell
+# Run with bypass
+pwsh -ExecutionPolicy Bypass -File .\Test-EPM-SSLInspection.ps1
 ```
 
 **macOS/Linux (Bash):**
@@ -328,6 +409,20 @@ chmod +x Test-EPM-SSLInspection.sh
 # Then run it
 ./Test-EPM-SSLInspection.sh
 ```
+
+### PowerShell 7 on macOS/Linux Notes
+
+- The PowerShell script works identically on all platforms when using PowerShell 7.x
+- Certificate retrieval uses `TcpClient`/`SslStream` which is fully cross-platform
+- All features including CSV export work the same across Windows, macOS, and Linux
+- If you encounter SSL/TLS errors on older Linux distributions, ensure your system's CA certificates are up to date:
+  ```bash
+  # Ubuntu/Debian
+  sudo apt-get update && sudo apt-get install ca-certificates
+  
+  # RHEL/CentOS/Fedora
+  sudo dnf update ca-certificates
+  ```
 
 ## References
 

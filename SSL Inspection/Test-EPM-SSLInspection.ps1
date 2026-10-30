@@ -7,6 +7,10 @@
     It retrieves and displays the Subject and Issuer of each certificate to help identify
     if SSL inspection is being performed by a proxy or firewall.
 
+    Compatible with both PowerShell 5.1 (Windows PowerShell) and PowerShell 7.x (PowerShell Core).
+    - PowerShell 5.x: Uses HttpWebRequest and ServicePoint.Certificate
+    - PowerShell 7.x: Uses TcpClient and SslStream for certificate retrieval
+
     Expected issuers for legitimate Idira EPM certificates:
     - Tenant URLs: Cloudflare Inc (via Google Trust Services or similar)
     - S3 URLs: Amazon (via Amazon Trust Services)
@@ -28,6 +32,7 @@
     Tests all URLs for the USA (NA) region.
 
 .NOTES
+    Requires: PowerShell 5.1 or PowerShell 7.x
     Reference: https://docs.cyberark.com/epm/latest/en/content/installation/network-setup.htm
 #>
 
@@ -38,8 +43,39 @@ param(
     [string]$Region
 )
 
+# Detect PowerShell version for compatibility
+$isPowerShell7 = $PSVersionTable.PSVersion.Major -ge 7
+
 # Ignore SSL certificate validation errors to allow inspection of any certificate
-[Net.ServicePointManager]::ServerCertificateValidationCallback = { $true }
+if ($isPowerShell7) {
+    # PowerShell 7.x - Add a C# class to handle certificate validation callback
+    # This avoids the Runspace issue with script block callbacks
+    if (-not ([System.Management.Automation.PSTypeName]'TrustAllCertsPolicy').Type) {
+        Add-Type -TypeDefinition @"
+using System.Net.Security;
+using System.Security.Cryptography.X509Certificates;
+
+public class TrustAllCertsPolicy {
+    public static bool ValidateServerCertificate(
+        object sender,
+        X509Certificate certificate,
+        X509Chain chain,
+        SslPolicyErrors sslPolicyErrors)
+    {
+        return true;
+    }
+    
+    public static RemoteCertificateValidationCallback GetCallback()
+    {
+        return new RemoteCertificateValidationCallback(ValidateServerCertificate);
+    }
+}
+"@
+    }
+} else {
+    # PowerShell 5.x method
+    [Net.ServicePointManager]::ServerCertificateValidationCallback = { $true }
+}
 
 # EPM Service URLs by Region
 # Source: https://docs.cyberark.com/epm/latest/en/content/installation/network-setup.htm
@@ -367,6 +403,7 @@ function Test-SSLCertificate {
     <#
     .SYNOPSIS
         Tests SSL certificate for a given URL and returns certificate details.
+        Compatible with both PowerShell 5.x and PowerShell 7.x.
     #>
     param(
         [Parameter(Mandatory = $true)]
@@ -390,22 +427,80 @@ function Test-SSLCertificate {
     try {
         Write-Host "  Testing: $Uri" -ForegroundColor Gray
         
-        $req = [Net.HttpWebRequest]::Create($Uri)
-        $req.Timeout = 15000  # 15 second timeout
+        $cert = $null
         
-        try { 
-            $null = $req.GetResponse() 
-        } catch [System.Net.WebException] {
-            # We still get the certificate even if the request fails
+        if ($isPowerShell7) {
+            # PowerShell 7.x method using TcpClient and SslStream with compiled callback
+            $uri_obj = [System.Uri]::new($Uri)
+            $hostname = $uri_obj.Host
+            $port = if ($uri_obj.Port -eq -1) { 443 } else { $uri_obj.Port }
+            
+            $tcpClient = $null
+            $sslStream = $null
+            
+            try {
+                $tcpClient = [System.Net.Sockets.TcpClient]::new()
+                $tcpClient.SendTimeout = 15000
+                $tcpClient.ReceiveTimeout = 15000
+                
+                # Connect synchronously with timeout using Begin/End pattern
+                $asyncResult = $tcpClient.BeginConnect($hostname, $port, $null, $null)
+                $waitHandle = $asyncResult.AsyncWaitHandle
+                if (-not $waitHandle.WaitOne(15000, $false)) {
+                    $tcpClient.Close()
+                    throw "Connection timed out"
+                }
+                $tcpClient.EndConnect($asyncResult)
+                
+                # Create SslStream with compiled C# callback to avoid Runspace issues
+                $callback = [TrustAllCertsPolicy]::GetCallback()
+                
+                $sslStream = [System.Net.Security.SslStream]::new(
+                    $tcpClient.GetStream(),
+                    $false,
+                    $callback
+                )
+                
+                # Authenticate synchronously
+                $sslStream.AuthenticateAsClient($hostname)
+                
+                $remoteCert = $sslStream.RemoteCertificate
+                if ($remoteCert) {
+                    $cert = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($remoteCert)
+                }
+            }
+            finally {
+                if ($sslStream) { $sslStream.Dispose() }
+                if ($tcpClient) { $tcpClient.Dispose() }
+            }
+            
+            if ($cert) {
+                $result.Subject = $cert.Subject
+                $result.Issuer = $cert.Issuer
+                $result.Expires = $cert.NotAfter
+            }
+        }
+        else {
+            # PowerShell 5.x method using HttpWebRequest
+            $req = [Net.HttpWebRequest]::Create($Uri)
+            $req.Timeout = 15000  # 15 second timeout
+            
+            try { 
+                $null = $req.GetResponse() 
+            } catch [System.Net.WebException] {
+                # We still get the certificate even if the request fails
+            }
+
+            $cert = $req.ServicePoint.Certificate
+
+            if ($cert) {
+                $result.Subject = $cert.Subject
+                $result.Issuer = $cert.Issuer
+                $result.Expires = [DateTime]::Parse($cert.GetExpirationDateString())
+            }
         }
 
-        $cert = $req.ServicePoint.Certificate
-
-        if ($cert) {
-            $result.Subject = $cert.Subject
-            $result.Issuer = $cert.Issuer
-            $result.Expires = [DateTime]::Parse($cert.GetExpirationDateString())
-            
+        if ($result.Subject) {
             # Check certificate validity
             $today = Get-Date
             if ($result.Expires -lt $today) {
@@ -842,6 +937,14 @@ Write-Host @"
 ╚═╝╚═════╝ ╚═╝╚═╝  ╚═╝╚═╝  ╚═╝
       EPM SSL Inspection Tester
 "@ -ForegroundColor Cyan
+
+# Display PowerShell version info
+$psVersionString = "PowerShell $($PSVersionTable.PSVersion.Major).$($PSVersionTable.PSVersion.Minor)"
+if ($isPowerShell7) {
+    Write-Host "  Running on: $psVersionString (using TcpClient/SslStream)" -ForegroundColor DarkGray
+} else {
+    Write-Host "  Running on: $psVersionString (using HttpWebRequest)" -ForegroundColor DarkGray
+}
 
 # Interactive loop - keep running until user exits
 $continueRunning = $true
