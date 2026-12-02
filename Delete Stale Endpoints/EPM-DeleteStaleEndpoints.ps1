@@ -5,6 +5,100 @@
 # This script identifies and removes stale endpoint agents from CyberArk EPM based on their last connection date.
 # Endpoints that haven't connected in more than the specified number of days will be deleted.
 
+# Compatibility: PowerShell 5.1 and PowerShell 7+
+
+#==============================================================================
+# POWERSHELL VERSION DETECTION AND COMPATIBILITY SETUP
+#==============================================================================
+
+$PSVersionMajor = $PSVersionTable.PSVersion.Major
+$IsPS7OrLater = $PSVersionMajor -ge 7
+
+# Display PowerShell version info
+Write-Host ""
+Write-Host "PowerShell Version: $($PSVersionTable.PSVersion)" -ForegroundColor Gray
+if ($IsPS7OrLater) {
+    Write-Host "Running in PowerShell 7+ mode" -ForegroundColor Gray
+} else {
+    Write-Host "Running in PowerShell 5.x compatibility mode" -ForegroundColor Gray
+    
+    # PowerShell 5.x requires explicit TLS 1.2 configuration for modern HTTPS endpoints
+    # This is not needed in PowerShell 7+ which uses modern TLS by default
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    Write-Host "TLS 1.2 enabled for secure connections" -ForegroundColor Gray
+}
+Write-Host ""
+
+#==============================================================================
+# HELPER FUNCTION FOR CROSS-VERSION INVOKE-RESTMETHOD
+#==============================================================================
+
+function Invoke-EPMRestMethod {
+    <#
+    .SYNOPSIS
+        Wrapper for Invoke-RestMethod that handles PowerShell 5/7 compatibility.
+    .DESCRIPTION
+        Provides a consistent interface for REST API calls across PowerShell versions.
+        PowerShell 7+ supports additional parameters like -SkipCertificateCheck.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Uri,
+        
+        [Parameter(Mandatory = $true)]
+        [ValidateSet('GET', 'POST', 'PUT', 'DELETE', 'PATCH')]
+        [string]$Method,
+        
+        [Parameter(Mandatory = $false)]
+        [hashtable]$Headers,
+        
+        [Parameter(Mandatory = $false)]
+        [object]$Body,
+        
+        [Parameter(Mandatory = $false)]
+        [switch]$SkipCertificateCheck
+    )
+    
+    $params = @{
+        Uri    = $Uri
+        Method = $Method
+    }
+    
+    if ($Headers) {
+        $params['Headers'] = $Headers
+    }
+    
+    if ($Body) {
+        $params['Body'] = $Body
+    }
+    
+    if ($IsPS7OrLater) {
+        # PowerShell 7+ supports -SkipCertificateCheck parameter
+        if ($SkipCertificateCheck) {
+            $params['SkipCertificateCheck'] = $true
+        }
+        return Invoke-RestMethod @params
+    }
+    else {
+        # PowerShell 5.x - handle certificate validation differently if needed
+        if ($SkipCertificateCheck) {
+            # For PS5, we need to use a callback to skip certificate validation
+            # This is generally not recommended for production use
+            $originalCallback = [System.Net.ServicePointManager]::ServerCertificateValidationCallback
+            try {
+                [System.Net.ServicePointManager]::ServerCertificateValidationCallback = { $true }
+                return Invoke-RestMethod @params
+            }
+            finally {
+                [System.Net.ServicePointManager]::ServerCertificateValidationCallback = $originalCallback
+            }
+        }
+        else {
+            return Invoke-RestMethod @params
+        }
+    }
+}
 
 # Script starts here...
 
@@ -86,7 +180,8 @@ $authChoice = Read-Host "Enter choice (1 or 2)"
 # AUTHENTICATION
 #==============================================================================
 
-$headers = New-Object "System.Collections.Generic.Dictionary[[String],[String]]"
+# Create headers dictionary - compatible with both PS5 and PS7
+$headers = New-Object -TypeName 'System.Collections.Generic.Dictionary[[String],[String]]'
 $headers.Add("Content-Type", "application/json")
 
 switch ($authChoice) {
@@ -128,15 +223,21 @@ switch ($authChoice) {
         Write-Host ""
         Write-Host "Authenticating via Legacy EPM authentication..." -ForegroundColor Cyan
         
+        # Escape special characters for JSON (handles passwords with quotes, backslashes, etc.)
+        $escapedUserName = $epmLoginUserName -replace '\\', '\\' -replace '"', '\"'
+        $escapedPassword = $epmLoginPassword -replace '\\', '\\' -replace '"', '\"'
+        $escapedAppId = $epmLoginApplicationID -replace '\\', '\\' -replace '"', '\"'
+        
         $body = @"
 {
-  "Username": "$epmLoginUserName",
-  "Password": "$epmLoginPassword",
-  "ApplicationID": "$epmLoginApplicationID"
+  "Username": "$escapedUserName",
+  "Password": "$escapedPassword",
+  "ApplicationID": "$escapedAppId"
 }
 "@
         try {
-            $authResponse = Invoke-RestMethod "$epmDispatcherUrl/EPM/API/Auth/EPM/Logon" -Method 'POST' -Headers $headers -Body $body
+            # Use cross-version compatible REST method
+            $authResponse = Invoke-EPMRestMethod -Uri "$epmDispatcherUrl/EPM/API/Auth/EPM/Logon" -Method 'POST' -Headers $headers -Body $body
             $loginToken = $authResponse.EPMAuthenticationResult
             $serverInstance = $authResponse.ManagerURL
             $headers.Add("Authorization", "basic $loginToken")
@@ -198,7 +299,8 @@ switch ($authChoice) {
         $oauthBody = "grant_type=client_credentials"
         
         try {
-            $tokenResponse = Invoke-RestMethod -Uri $tokenUrl -Method 'POST' -Headers $oauthHeaders -Body $oauthBody
+            # Use cross-version compatible REST method
+            $tokenResponse = Invoke-EPMRestMethod -Uri $tokenUrl -Method 'POST' -Headers $oauthHeaders -Body $oauthBody
             $accessToken = $tokenResponse.access_token
             
             # Set the EPM server instance URL and Bearer token header
@@ -263,14 +365,15 @@ switch ($apiChoice) {
         $offset = 0
         $pageNumber = 1
         $computersURI = "$serverInstance/EPM/API/Sets/$setId/Computers?limit=$pageSize"
-        $computersList = [System.Collections.ArrayList]::new()
+        $computersList = [System.Collections.Generic.List[object]]::new()
         
         do {
             Write-Host "Getting computers: currently on page $pageNumber"
             $apiResult = $null
             try {
-                $apiResult = Invoke-RestMethod -Uri $computersURI -Method 'GET' -Headers $headers
-                [void]$computersList.AddRange($apiResult.Computers)
+                # Use cross-version compatible REST method
+                $apiResult = Invoke-EPMRestMethod -Uri $computersURI -Method 'GET' -Headers $headers
+                if ($apiResult.Computers) { $computersList.AddRange([object[]]$apiResult.Computers) }
                 if ($apiResult.Computers.Count -eq $pageSize) {
                     $offset += $pageSize
                     $computersURI = "$serverInstance/EPM/API/Sets/$setId/Computers?limit=$pageSize&offset=$offset"
@@ -291,7 +394,7 @@ switch ($apiChoice) {
         Write-Host "Analyzing stale endpoints (older than $staleDays days based on $dateFieldDisplay)..." -ForegroundColor Cyan
         $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
         
-        $result = [System.Collections.ArrayList]::new()
+        $result = [System.Collections.Generic.List[object]]::new()
         $processedCount = 0
         $totalCount = $computersList.Count
         
@@ -303,7 +406,7 @@ switch ($apiChoice) {
                 try {
                     $endpointDate = [datetime]$dateValue
                     if ($endpointDate -lt $cutoffDate) {
-                        [void]$result.Add($computer)
+                        $result.Add($computer)
                     }
                 }
                 catch {
@@ -312,7 +415,7 @@ switch ($apiChoice) {
             }
             else {
                 # Include endpoints with no date as stale (never connected)
-                [void]$result.Add($computer)
+                $result.Add($computer)
             }
             
             # Progress indicator every 10000 records
@@ -358,6 +461,37 @@ switch ($apiChoice) {
                 $displayCount++
             }
             
+            # Prompt for CSV export
+            Write-Host ""
+            Write-Host "Would you like to export the stale endpoints list to a CSV file?" -ForegroundColor Yellow
+            $exportChoice = Read-Host "Export to CSV? (yes/no)"
+            
+            if ($exportChoice -eq "yes") {
+                $defaultPath = Join-Path -Path ([Environment]::GetFolderPath("Desktop")) -ChildPath "StaleEndpoints_$(Get-Date -Format 'yyyyMMdd_HHmmss').csv"
+                Write-Host "Default export path: $defaultPath" -ForegroundColor Gray
+                $csvPath = Read-Host "Enter CSV file path (press Enter for default)"
+                
+                if ([string]::IsNullOrWhiteSpace($csvPath)) {
+                    $csvPath = $defaultPath
+                }
+                
+                try {
+                    $exportData = $result | Select-Object @{N='ComputerName';E={$_.ComputerName}}, 
+                                                          @{N='AgentId';E={$_.AgentId}}, 
+                                                          @{N=$dateFieldDisplay;E={$_.$dateFieldLegacy}},
+                                                          @{N='Platform';E={$_.Platform}},
+                                                          @{N='OSName';E={$_.OSName}},
+                                                          @{N='OSVersion';E={$_.OSVersion}},
+                                                          @{N='AgentVersion';E={$_.AgentVersion}},
+                                                          @{N='Status';E={$_.Status}}
+                    $exportData | Export-Csv -Path $csvPath -NoTypeInformation -Encoding UTF8
+                    Write-Host "Successfully exported $($result.Count) stale endpoint(s) to: $csvPath" -ForegroundColor Green
+                }
+                catch {
+                    Write-Host "Failed to export CSV: $($_.Exception.Message)" -ForegroundColor Red
+                }
+            }
+            
             Write-Host ""
             Write-Host "============================================" -ForegroundColor Red
             Write-Host "  WARNING" -ForegroundColor Red
@@ -389,7 +523,8 @@ switch ($apiChoice) {
                 Write-Host "[$currentRecord/$($result.Count)] Deleting: $($record.ComputerName)..." -ForegroundColor Cyan
                 
                 try {
-                    $deleteResponse = Invoke-RestMethod -Uri $deleteComputerURI -Method 'DELETE' -Headers $headers
+                    # Use cross-version compatible REST method
+                    $deleteResponse = Invoke-EPMRestMethod -Uri $deleteComputerURI -Method 'DELETE' -Headers $headers
                     $totalDeleted++
                     Write-Host "  [OK] Deleted successfully" -ForegroundColor Green
                 }
@@ -441,16 +576,17 @@ switch ($apiChoice) {
         $offset = 0
         $pageNumber = 1
         $endpointsURI = "$serverInstance/EPM/API/Sets/$setId/Endpoints/search?limit=$pageSize"
-        $endpointsList = [System.Collections.ArrayList]::new()
+        $endpointsList = [System.Collections.Generic.List[object]]::new()
         $searchBody = @{ "filter" = "connectionStatus IN Disconnected, NeverConnected" } | ConvertTo-Json
         
         do {
             Write-Host "Getting endpoints: currently on page $pageNumber"
             $apiResult = $null
             try {
-                $apiResult = Invoke-RestMethod -Uri $endpointsURI -Method 'POST' -Headers $headers -Body $searchBody
+                # Use cross-version compatible REST method
+                $apiResult = Invoke-EPMRestMethod -Uri $endpointsURI -Method 'POST' -Headers $headers -Body $searchBody
                 if ($apiResult.Endpoints) {
-                    [void]$endpointsList.AddRange($apiResult.Endpoints)
+                    $endpointsList.AddRange([object[]]$apiResult.Endpoints)
                 }
                 if ($apiResult.Endpoints.Count -eq $pageSize) {
                     $offset += $pageSize
@@ -474,7 +610,7 @@ switch ($apiChoice) {
         Write-Host "Analyzing stale endpoints (older than $staleDays days based on $dateFieldDisplay)..." -ForegroundColor Cyan
         $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
         
-        $result = [System.Collections.ArrayList]::new()
+        $result = [System.Collections.Generic.List[object]]::new()
         $processedCount = 0
         $totalCount = $endpointsList.Count
         
@@ -508,7 +644,7 @@ switch ($apiChoice) {
 #            }
             
             if ($isStale) {
-                [void]$result.Add($endpoint)
+                $result.Add($endpoint)
             }
             
             # Progress indicator every 10000 records
@@ -554,6 +690,38 @@ switch ($apiChoice) {
                 $displayCount++
             }
             
+            # Prompt for CSV export
+            Write-Host ""
+            Write-Host "Would you like to export the stale endpoints list to a CSV file?" -ForegroundColor Yellow
+            $exportChoice = Read-Host "Export to CSV? (yes/no)"
+            
+            if ($exportChoice -eq "yes") {
+                $defaultPath = Join-Path -Path ([Environment]::GetFolderPath("Desktop")) -ChildPath "StaleEndpoints_$(Get-Date -Format 'yyyyMMdd_HHmmss').csv"
+                Write-Host "Default export path: $defaultPath" -ForegroundColor Gray
+                $csvPath = Read-Host "Enter CSV file path (press Enter for default)"
+                
+                if ([string]::IsNullOrWhiteSpace($csvPath)) {
+                    $csvPath = $defaultPath
+                }
+                
+                try {
+                    $exportData = $result | Select-Object @{N='EndpointName';E={$_.name}}, 
+                                                          @{N='EndpointId';E={$_.id}}, 
+                                                          @{N=$dateFieldDisplay;E={$_.$dateFieldModern}},
+                                                          @{N='ConnectionStatus';E={$_.connectionStatus}},
+                                                          @{N='Platform';E={$_.platform}},
+                                                          @{N='OSName';E={$_.osName}},
+                                                          @{N='OSVersion';E={$_.osVersion}},
+                                                          @{N='AgentVersion';E={$_.agentVersion}},
+                                                          @{N='PolicyName';E={$_.policyName}}
+                    $exportData | Export-Csv -Path $csvPath -NoTypeInformation -Encoding UTF8
+                    Write-Host "Successfully exported $($result.Count) stale endpoint(s) to: $csvPath" -ForegroundColor Green
+                }
+                catch {
+                    Write-Host "Failed to export CSV: $($_.Exception.Message)" -ForegroundColor Red
+                }
+            }
+            
             Write-Host ""
             Write-Host "============================================" -ForegroundColor Red
             Write-Host "  WARNING" -ForegroundColor Red
@@ -576,14 +744,14 @@ switch ($apiChoice) {
             
             # Process in batches to stay within API limits (max 10 per batch to build reasonable filter strings)
             $batchSize = 10
-            $batches = [System.Collections.ArrayList]::new()
+            $batches = [System.Collections.Generic.List[object]]::new()
             for ($i = 0; $i -lt $result.Count; $i += $batchSize) {
                 $endIndex = [Math]::Min($i + $batchSize - 1, $result.Count - 1)
-                $batch = [System.Collections.ArrayList]::new()
+                $batch = [System.Collections.Generic.List[object]]::new()
                 for ($j = $i; $j -le $endIndex; $j++) {
-                    [void]$batch.Add($result[$j])
+                    $batch.Add($result[$j])
                 }
-                [void]$batches.Add($batch)
+                $batches.Add($batch)
             }
             
             $totalDeleted = 0
@@ -607,7 +775,8 @@ switch ($apiChoice) {
                 }
                 
                 try {
-                    $deleteResponse = Invoke-RestMethod -Uri $endpointsDeleteURI -Method 'POST' -Headers $headers -Body $deleteBody
+                    # Use cross-version compatible REST method
+                    $deleteResponse = Invoke-EPMRestMethod -Uri $endpointsDeleteURI -Method 'POST' -Headers $headers -Body $deleteBody
                     
                     # Process response - check appliedIds and statuses
                     if ($deleteResponse.appliedIds) {

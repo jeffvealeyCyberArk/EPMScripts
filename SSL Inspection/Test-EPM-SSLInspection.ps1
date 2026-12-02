@@ -46,12 +46,25 @@ param(
 # Detect PowerShell version for compatibility
 $isPowerShell7 = $PSVersionTable.PSVersion.Major -ge 7
 
-# Ignore SSL certificate validation errors to allow inspection of any certificate
-if ($isPowerShell7) {
-    # PowerShell 7.x - Add a C# class to handle certificate validation callback
-    # This avoids the Runspace issue with script block callbacks
-    if (-not ([System.Management.Automation.PSTypeName]'TrustAllCertsPolicy').Type) {
-        Add-Type -TypeDefinition @"
+# Constrained Language Mode (enforced by AppLocker/WDAC) blocks Add-Type, type creation and
+# method calls on non-core .NET types. Reading a server certificate requires these (HttpWebRequest
+# on PS 5.1, TcpClient/SslStream on PS 7), and PowerShell has no cmdlet that exposes the certificate,
+# so the test cannot run in this mode. Stop with a clear message instead of failing on every URL.
+$languageMode = $ExecutionContext.SessionState.LanguageMode
+if ($languageMode -ne 'FullLanguage') {
+    Write-Host ""
+    Write-Host "  ERROR: PowerShell is running in $languageMode mode.  A workaround is to run this script as an elevated script" -ForegroundColor Red
+    Write-Host ""
+    exit 1
+}
+
+try {
+    # Ignore SSL certificate validation errors to allow inspection of any certificate
+    if ($isPowerShell7) {
+        # PowerShell 7.x - Add a C# class to handle certificate validation callback
+        # This avoids the Runspace issue with script block callbacks
+        if (-not ([System.Management.Automation.PSTypeName]'TrustAllCertsPolicy').Type) {
+            Add-Type -TypeDefinition @"
 using System.Net.Security;
 using System.Security.Cryptography.X509Certificates;
 
@@ -64,17 +77,21 @@ public class TrustAllCertsPolicy {
     {
         return true;
     }
-    
+
     public static RemoteCertificateValidationCallback GetCallback()
     {
         return new RemoteCertificateValidationCallback(ValidateServerCertificate);
     }
 }
 "@
+        }
+    } else {
+        # PowerShell 5.x method
+        [Net.ServicePointManager]::ServerCertificateValidationCallback = { $true }
     }
-} else {
-    # PowerShell 5.x method
-    [Net.ServicePointManager]::ServerCertificateValidationCallback = { $true }
+} catch {
+    Write-Host "  WARNING: Could not disable certificate validation: $($_.Exception.Message)" -ForegroundColor Yellow
+    Write-Host "           Certificates that fail validation may be reported as errors." -ForegroundColor Yellow
 }
 
 # EPM Service URLs by Region
@@ -413,7 +430,9 @@ function Test-SSLCertificate {
         [string]$UrlType = "Unknown"
     )
 
-    $result = [PSCustomObject]@{
+    # New-Object PSObject is used instead of the [PSCustomObject] cast because the cast
+    # fails under Constrained Language Mode (AppLocker/WDAC) when not running as admin.
+    $result = New-Object -TypeName PSObject -Property ([ordered]@{
         URL            = $Uri
         URLType        = $UrlType
         Subject        = $null
@@ -422,7 +441,7 @@ function Test-SSLCertificate {
         Status         = "Unknown"
         SSLInspection  = "Unknown"
         Error          = $null
-    }
+    })
 
     try {
         Write-Host "  Testing: $Uri" -ForegroundColor Gray

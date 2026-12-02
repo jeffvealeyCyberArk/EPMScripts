@@ -57,13 +57,13 @@ If you see a different issuer (e.g., your organization's internal CA, Palo Alto 
 ### Windows (PowerShell 5.1)
 - **Windows PowerShell 5.1** (built into Windows 10/11 and Windows Server 2016+)
 - Network access to Idira EPM URLs (port 443)
-- No special permissions required
+- No special permissions required, unless PowerShell is running in [Constrained Language Mode](#constrained-language-mode) (see Troubleshooting)
 
 ### Cross-Platform (PowerShell 7.x)
 - **PowerShell 7.x** ([Download here](https://github.com/PowerShell/PowerShell/releases))
 - Available on Windows, macOS, and Linux
 - Network access to Idira EPM URLs (port 443)
-- No special permissions required
+- No special permissions required, unless PowerShell is running in [Constrained Language Mode](#constrained-language-mode) (see Troubleshooting)
 
 ### macOS/Linux (Bash)
 - **Bash** shell
@@ -374,6 +374,31 @@ If you see connection errors:
 1. **Check network connectivity** - Ensure port 443 is open to EPM URLs
 2. **Check proxy settings** - The script uses system proxy settings
 3. **Check firewall rules** - Verify EPM URLs are allowed
+
+### Constrained Language Mode
+
+If PowerShell is running in **Constrained Language Mode** (enforced by AppLocker or Windows Defender Application Control policies), the PowerShell script cannot run the test and stops with this error:
+
+```
+ERROR: PowerShell is running in ConstrainedLanguage mode.  A workaround is to run this script as an elevated script
+```
+
+**Why it happens:** The script reads each server's SSL certificate using .NET classes (`HttpWebRequest` on PowerShell 5.1, `TcpClient`/`SslStream` on PowerShell 7.x). Constrained Language Mode blocks these, and PowerShell has no built-in cmdlet that exposes the certificate issuer. Without the check, you may see errors such as:
+
+```
+Cannot convert value to type "System.Management.Automation.LanguagePrimitives+InternalPSCustomObject". Only core types are supported in this language mode.
+Cannot create type. Only core types are supported in this language mode.
+```
+
+**Workaround:** Run the script as an elevated script (PowerShell started with **Run as administrator**). Elevated sessions are often exempt from the policy. If it still reports ConstrainedLanguage mode, run the script from a machine or session that is not under the policy, or ask your security team to allow-list it. The Bash script (`Test-EPM-SSLInspection.sh`) is not affected.
+
+To check the current mode:
+
+```powershell
+$ExecutionContext.SessionState.LanguageMode
+```
+
+`FullLanguage` means the script can run. `ConstrainedLanguage` means it cannot.
 
 ### Script Execution Policy
 

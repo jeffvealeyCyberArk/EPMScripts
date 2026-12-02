@@ -1,0 +1,144 @@
+#Requires -RunAsAdministrator
+
+<#
+.SYNOPSIS
+    Unattended CyberArk EPM agent migration for Intune: uninstall the existing agent
+    (optionally using a secure token), then install the new agent.
+
+.NOTES
+    - Uninstall flow follows the CyberArk EPM "Uninstall agents on Windows" documentation:
+      MsiExec.exe /X {GUID | MSI path} [FULL_UNINSTALL="YES"] [SECURE_TOKEN="TOKEN"] /qn
+      SECURE_TOKEN is only valid for silent uninstall and is required only when Agent self-defense is enabled.
+    - The uninstall secure token is OPTIONAL. If $uninstallSecureToken is empty, the uninstall is
+      attempted without it (works only if Agent self-defense is not enabled).
+    - Exit codes 3010 / 1641 (reboot required) are treated as success; no reboot is forced.
+#>
+
+# 1. Configuration Variables
+$oldTenantURL         = "na173.epm.cyberark.com"
+$msiPath              = "$PSScriptRoot\VFAgentSetupX64.msi"
+$configFile           = "$PSScriptRoot\CyberArkEPMAgentSetupWindows.config"
+$InstallationKey      = "***REMOVED***"
+$agentExe             = "C:\Program Files\CyberArk\Endpoint Privilege Manager\Agent\vf_agent.exe"
+$regPath              = "HKLM:\SOFTWARE\Viewfinity\Agent"
+$logDir               = "C:\Windows\Temp"
+$installLog           = "$logDir\EPM_Install.log"
+$uninstallLog         = "$logDir\EPM_Uninstall.log"
+
+# Optional: secure token used to authorize uninstall of the existing agent.
+# Leave empty ("") to attempt uninstall without a token.
+$uninstallSecureToken = "***REMOVED***"
+
+# Agent product name as shown in Programs and Features (used to find the installed ProductCode)
+$agentDisplayName     = "*Endpoint Privilege Manager Agent*"
+
+# Full uninstall removes all agent files/data (FULL_UNINSTALL="YES"). Default (partial) leaves
+# details on the machine for future installs. Full is recommended for a tenant migration.
+$fullUninstall        = $true
+
+$successCodes = @(0, 1641, 3010)
+
+# 2. Helper functions
+function Invoke-Msi {
+    param([string]$Arguments, [string]$Description)
+    $proc = Start-Process -FilePath "msiexec.exe" -ArgumentList $Arguments -Wait -NoNewWindow -PassThru
+    if ($successCodes -notcontains $proc.ExitCode) {
+        Write-Error "$Description failed. Exit code: $($proc.ExitCode)"
+        exit $proc.ExitCode
+    }
+    Write-Output "$Description completed (exit code $($proc.ExitCode))."
+}
+
+function Get-InstalledAgentProductCode {
+    $keys = @(
+        "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*",
+        "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*"
+    )
+    $entry = Get-ItemProperty -Path $keys -ErrorAction SilentlyContinue |
+        Where-Object { $_.DisplayName -like $agentDisplayName -and $_.PSChildName -match '^\{[0-9A-Fa-f-]{36}\}$' } |
+        Select-Object -First 1
+    if ($entry) { return $entry.PSChildName }
+    return $null
+}
+
+function Uninstall-EPMAgent {
+    Write-Output "Uninstalling existing CyberArk EPM Agent..."
+
+    # Prefer the installed ProductCode (works regardless of the version of the new MSI);
+    # fall back to the package path if it cannot be located.
+    $productCode = Get-InstalledAgentProductCode
+    if ($productCode) {
+        $target = $productCode
+        Write-Output "Found installed ProductCode: $productCode"
+    } else {
+        $target = "`"$msiPath`""
+        Write-Output "ProductCode not found; falling back to MSI package for uninstall."
+    }
+
+    $args = "/x $target /qn /norestart /l*v `"$uninstallLog`""
+    if ($fullUninstall) {
+        $args += " FULL_UNINSTALL=`"YES`""
+    }
+    if (-not [string]::IsNullOrWhiteSpace($uninstallSecureToken)) {
+        Write-Output "Secure token supplied; using it to authorize uninstall."
+        $args += " SECURE_TOKEN=`"$uninstallSecureToken`""
+    } else {
+        Write-Output "No secure token supplied; attempting uninstall without one."
+    }
+
+    Invoke-Msi -Arguments $args -Description "Agent uninstall"
+
+    # Verify removal
+    Start-Sleep -Seconds 5
+    if (Test-Path $agentExe) {
+        Write-Error "Agent binary still present after uninstall. If uninstall protection is enabled, verify the secure token. See $uninstallLog"
+        exit 1
+    }
+    Write-Output "Existing agent removed."
+}
+
+function Install-EPMAgent {
+    Write-Output "Installing CyberArk EPM Agent..."
+    $args = "/i `"$msiPath`" INSTALLATIONKEY=`"$InstallationKey`" CONFIGURATION=`"$configFile`" /qn /norestart /l*v `"$installLog`""
+    Invoke-Msi -Arguments $args -Description "Agent installation"
+}
+
+# 3. Validate required files exist
+if (-not (Test-Path $msiPath)) {
+    Write-Error "MSI not found at: $msiPath"
+    exit 1
+}
+if (-not (Test-Path $configFile)) {
+    Write-Error "Config file not found at: $configFile"
+    exit 1
+}
+
+# 4. Check if the Agent is currently installed
+if (Test-Path $agentExe) {
+    Write-Output "CyberArk EPM Agent is installed. Checking tenant registration..."
+    $registeredAt = $null
+
+    try {
+        $registeredAt = (Get-ItemProperty -Path $regPath -Name "RegisteredAt" -ErrorAction Stop).RegisteredAt
+    } catch {
+        Write-Output "Could not read Registry. Proceeding with caution."
+    }
+
+    # 5. Evaluate Migration Status
+    if ($registeredAt -match [regex]::Escape($oldTenantURL)) {
+        Write-Output "Agent is on the old tenant ($registeredAt). Executing uninstall then install migration..."
+        Uninstall-EPMAgent
+        Install-EPMAgent
+        Write-Output "Migration to new tenant complete."
+    } else {
+        Write-Output "Agent is installed but does not belong to the old tenant ($registeredAt). No action required."
+    }
+
+} else {
+    # 6. Fresh Installation Logic
+    Write-Output "EPM Agent is NOT installed. Proceeding with fresh installation..."
+    Install-EPMAgent
+    Write-Output "Fresh installation complete."
+}
+
+exit 0

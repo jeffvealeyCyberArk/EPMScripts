@@ -4,16 +4,108 @@
 
 # This script identifies and removes duplicate agents based on their computer name. It selects agents with older install dates compared to the most recent one within each group and deletes them by executing API calls.
 
+#Requires -Version 5.1
 
 # Script starts here...
+
+#==============================================================================
+# HELPER FUNCTIONS (PowerShell 7 Cross-Platform Support)
+#==============================================================================
+
+function ConvertFrom-SecureStringToPlainText {
+    <#
+    .SYNOPSIS
+        Converts a SecureString to plain text in a cross-platform compatible way.
+    .DESCRIPTION
+        Works on both Windows PowerShell 5.1 and PowerShell 7+ (including macOS/Linux).
+    #>
+    param(
+        [Parameter(Mandatory = $true)]
+        [System.Security.SecureString]$SecureString
+    )
+    
+    if ($PSVersionTable.PSVersion.Major -ge 7) {
+        # PowerShell 7+ has a built-in method
+        return ConvertFrom-SecureString -SecureString $SecureString -AsPlainText
+    }
+    else {
+        # Windows PowerShell 5.1 method
+        $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($SecureString)
+        try {
+            return [Runtime.InteropServices.Marshal]::PtrToStringAuto($bstr)
+        }
+        finally {
+            [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)
+        }
+    }
+}
+
+function Get-DefaultExportPath {
+    <#
+    .SYNOPSIS
+        Gets a default export path that works cross-platform.
+    .DESCRIPTION
+        Returns Desktop path on Windows, or home directory on macOS/Linux if Desktop is unavailable.
+    #>
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$FileName
+    )
+    
+    $desktopPath = [Environment]::GetFolderPath("Desktop")
+    
+    if ([string]::IsNullOrWhiteSpace($desktopPath)) {
+        # Fallback for non-Windows or when Desktop folder doesn't exist
+        if ($env:HOME) {
+            $desktopPath = $env:HOME
+        }
+        elseif ($env:USERPROFILE) {
+            $desktopPath = $env:USERPROFILE
+        }
+        else {
+            $desktopPath = (Get-Location).Path
+        }
+    }
+    
+    return Join-Path -Path $desktopPath -ChildPath $FileName
+}
+
+function Export-ToCsv {
+    <#
+    .SYNOPSIS
+        Exports data to CSV with cross-platform encoding support.
+    .DESCRIPTION
+        Uses appropriate UTF8 encoding for both Windows PowerShell and PowerShell 7+.
+    #>
+    param(
+        [Parameter(Mandatory = $true)]
+        [object[]]$Data,
+        
+        [Parameter(Mandatory = $true)]
+        [string]$Path
+    )
+    
+    if ($PSVersionTable.PSVersion.Major -ge 7) {
+        # PowerShell 7+ - use utf8NoBOM for better cross-platform compatibility
+        $Data | Export-Csv -Path $Path -NoTypeInformation -Encoding utf8NoBOM
+    }
+    else {
+        # Windows PowerShell 5.1
+        $Data | Export-Csv -Path $Path -NoTypeInformation -Encoding UTF8
+    }
+}
 
 #==============================================================================
 # INTERACTIVE CONFIGURATION
 #==============================================================================
 
+# Display PowerShell version info
 Write-Host "============================================" -ForegroundColor Cyan
 Write-Host "  EPM Duplicate Endpoint Cleanup Script" -ForegroundColor Cyan
 Write-Host "============================================" -ForegroundColor Cyan
+Write-Host ""
+Write-Host "PowerShell Version: $($PSVersionTable.PSVersion)" -ForegroundColor Gray
+Write-Host "Platform: $($PSVersionTable.Platform ?? 'Windows')" -ForegroundColor Gray
 Write-Host ""
 
 # Prompt for Set ID
@@ -67,7 +159,7 @@ switch ($authChoice) {
         # Prompt for credentials securely
         $epmLoginUserName = Read-Host "Enter EPM username"
         $epmSecurePassword = Read-Host "Enter EPM password" -AsSecureString
-        $epmLoginPassword = [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($epmSecurePassword))
+        $epmLoginPassword = ConvertFrom-SecureStringToPlainText -SecureString $epmSecurePassword
         
         $epmLoginApplicationID = Read-Host "Enter Application ID (optional, press Enter to skip)"
         if ([string]::IsNullOrWhiteSpace($epmLoginApplicationID)) {
@@ -77,11 +169,16 @@ switch ($authChoice) {
         Write-Host ""
         Write-Host "Authenticating via Legacy EPM authentication..." -ForegroundColor Cyan
         
+        # Escape special characters for JSON (handles passwords with quotes, backslashes, etc.)
+        $escapedUserName = $epmLoginUserName -replace '\\', '\\' -replace '"', '\"'
+        $escapedPassword = $epmLoginPassword -replace '\\', '\\' -replace '"', '\"'
+        $escapedAppId = $epmLoginApplicationID -replace '\\', '\\' -replace '"', '\"'
+        
         $body = @"
 {
-  "Username": "$epmLoginUserName",
-  "Password": "$epmLoginPassword",
-  "ApplicationID": "$epmLoginApplicationID"
+  "Username": "$escapedUserName",
+  "Password": "$escapedPassword",
+  "ApplicationID": "$escapedAppId"
 }
 "@
         try {
@@ -125,7 +222,7 @@ switch ($authChoice) {
         $identityAppAlias = Read-Host "Enter OAuth app alias (configured in Identity Administration)"
         $identityServiceUser = Read-Host "Enter service user (e.g., svc-epm-api@mycompany.cyberark.cloud)"
         $identitySecurePassword = Read-Host "Enter service user password" -AsSecureString
-        $identityServicePassword = [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($identitySecurePassword))
+        $identityServicePassword = ConvertFrom-SecureStringToPlainText -SecureString $identitySecurePassword
         
         $epmServerName = Read-Host "Enter EPM server name (subdomain from EPM console URL, e.g., 'mycompany' from mycompany.epm.cyberark.com)"
         
@@ -212,14 +309,14 @@ switch ($apiChoice) {
         $offset = 0
         $pageNumber = 1
         $computersURI = "$serverInstance/EPM/API/Sets/$setId/Computers?limit=$pageSize"
-        $computersList = @()
+        $computersList = [System.Collections.Generic.List[object]]::new()
         
         do {
             Write-Host "Getting computers: currently on page $pageNumber"
             $apiResult = $null
             try {
                 $apiResult = Invoke-RestMethod -Uri $computersURI -Method 'GET' -Headers $headers
-                $computersList += $apiResult.Computers
+                if ($apiResult.Computers) { $computersList.AddRange([object[]]$apiResult.Computers) }
                 if ($apiResult.Computers.Count -eq $pageSize) {
                     $offset += $pageSize
                     $computersURI = "$serverInstance/EPM/API/Sets/$setId/Computers?limit=$pageSize&offset=$offset"
@@ -241,7 +338,7 @@ switch ($apiChoice) {
         Write-Host "Analyzing duplicates..." -ForegroundColor Cyan
         $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
         
-        # Build hashtable: key = ComputerName, value = ArrayList of computers with that name
+        # Build hashtable: key = ComputerName, value = List of computers with that name
         $computersByName = @{}
         $processedCount = 0
         $totalCount = $computersList.Count
@@ -249,9 +346,9 @@ switch ($apiChoice) {
         foreach ($computer in $computersList) {
             $name = $computer.ComputerName
             if (-not $computersByName.ContainsKey($name)) {
-                $computersByName[$name] = [System.Collections.ArrayList]::new()
+                $computersByName[$name] = [System.Collections.Generic.List[object]]::new()
             }
-            [void]$computersByName[$name].Add($computer)
+            $computersByName[$name].Add($computer)
             
             # Progress indicator every 10000 records
             $processedCount++
@@ -263,8 +360,8 @@ switch ($apiChoice) {
         Write-Host "  Grouping complete. Found $($computersByName.Count) unique hostnames." -ForegroundColor Gray
         
         # Find duplicates and determine which to delete (keep newest, delete older)
-        $result = [System.Collections.ArrayList]::new()
-        $keptEndpoints = [System.Collections.ArrayList]::new()
+        $result = [System.Collections.Generic.List[object]]::new()
+        $keptEndpoints = [System.Collections.Generic.List[object]]::new()
         $duplicateGroups = 0
         
         foreach ($name in $computersByName.Keys) {
@@ -273,9 +370,9 @@ switch ($apiChoice) {
                 $duplicateGroups++
                 # Sort by InstallTime descending, keep first (newest), delete rest
                 $sorted = $group | Sort-Object -Property { [datetime]$_.InstallTime } -Descending
-                [void]$keptEndpoints.Add($sorted[0])
+                $keptEndpoints.Add($sorted[0])
                 for ($i = 1; $i -lt $sorted.Count; $i++) {
-                    [void]$result.Add($sorted[$i])
+                    $result.Add($sorted[$i])
                 }
             }
         }
@@ -329,6 +426,39 @@ switch ($apiChoice) {
                 $keepLine = "  {0,-30} {1,-40} {2,-25}" -f $kept.ComputerName, $kept.AgentId, $kept.InstallTime
                 Write-Host $keepLine -ForegroundColor Green
                 $displayCount++
+            }
+            
+            # Prompt for CSV export
+            Write-Host ""
+            Write-Host "Would you like to export the duplicate endpoints list to a CSV file?" -ForegroundColor Yellow
+            $exportChoice = Read-Host "Export to CSV? (yes/no)"
+            
+            if ($exportChoice -eq "yes") {
+                $defaultPath = Get-DefaultExportPath -FileName "DuplicateEndpoints_$(Get-Date -Format 'yyyyMMdd_HHmmss').csv"
+                Write-Host "Default export path: $defaultPath" -ForegroundColor Gray
+                $csvPath = Read-Host "Enter CSV file path (press Enter for default)"
+                
+                if ([string]::IsNullOrWhiteSpace($csvPath)) {
+                    $csvPath = $defaultPath
+                }
+                
+                try {
+                    $exportData = $result | Select-Object @{N='ComputerName';E={$_.ComputerName}}, 
+                                                          @{N='AgentId';E={$_.AgentId}}, 
+                                                          @{N='InstallTime';E={$_.InstallTime}},
+                                                          @{N='LastConnection';E={$_.LastConnection}},
+                                                          @{N='Platform';E={$_.Platform}},
+                                                          @{N='OSName';E={$_.OSName}},
+                                                          @{N='OSVersion';E={$_.OSVersion}},
+                                                          @{N='AgentVersion';E={$_.AgentVersion}},
+                                                          @{N='Status';E={$_.Status}},
+                                                          @{N='Action';E={'DELETE'}}
+                    Export-ToCsv -Data $exportData -Path $csvPath
+                    Write-Host "Successfully exported $($result.Count) duplicate endpoint(s) to: $csvPath" -ForegroundColor Green
+                }
+                catch {
+                    Write-Host "Failed to export CSV: $($_.Exception.Message)" -ForegroundColor Red
+                }
             }
             
             Write-Host ""
@@ -410,7 +540,7 @@ switch ($apiChoice) {
         $offset = 0
         $pageNumber = 1
         $endpointsURI = "$serverInstance/EPM/API/Sets/$setId/Endpoints/search?limit=$pageSize"
-        $endpointsList = @()
+        $endpointsList = [System.Collections.Generic.List[object]]::new()
         $searchBody = @{ "filter" = "" } | ConvertTo-Json
         
         do {
@@ -418,7 +548,7 @@ switch ($apiChoice) {
             $apiResult = $null
             try {
                 $apiResult = Invoke-RestMethod -Uri $endpointsURI -Method 'POST' -Headers $headers -Body $searchBody
-                $endpointsList += $apiResult.Endpoints
+                if ($apiResult.Endpoints) { $endpointsList.AddRange([object[]]$apiResult.Endpoints) }
                 if ($apiResult.Endpoints.Count -eq $pageSize) {
                     $offset += $pageSize
                     $endpointsURI = "$serverInstance/EPM/API/Sets/$setId/Endpoints/search?limit=$pageSize&offset=$offset"
@@ -442,7 +572,7 @@ switch ($apiChoice) {
         Write-Host "Analyzing duplicates..." -ForegroundColor Cyan
         $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
         
-        # Build hashtable: key = endpoint name, value = ArrayList of endpoints with that name
+        # Build hashtable: key = endpoint name, value = List of endpoints with that name
         $endpointsByName = @{}
         $processedCount = 0
         $totalCount = $endpointsList.Count
@@ -450,9 +580,9 @@ switch ($apiChoice) {
         foreach ($endpoint in $endpointsList) {
             $name = $endpoint.name
             if (-not $endpointsByName.ContainsKey($name)) {
-                $endpointsByName[$name] = [System.Collections.ArrayList]::new()
+                $endpointsByName[$name] = [System.Collections.Generic.List[object]]::new()
             }
-            [void]$endpointsByName[$name].Add($endpoint)
+            $endpointsByName[$name].Add($endpoint)
             
             # Progress indicator every 10000 records
             $processedCount++
@@ -464,8 +594,8 @@ switch ($apiChoice) {
         Write-Host "  Grouping complete. Found $($endpointsByName.Count) unique hostnames." -ForegroundColor Gray
         
         # Find duplicates and determine which to delete (keep newest, delete older)
-        $result = [System.Collections.ArrayList]::new()
-        $keptEndpoints = [System.Collections.ArrayList]::new()
+        $result = [System.Collections.Generic.List[object]]::new()
+        $keptEndpoints = [System.Collections.Generic.List[object]]::new()
         $duplicateGroups = 0
         
         foreach ($name in $endpointsByName.Keys) {
@@ -474,9 +604,9 @@ switch ($apiChoice) {
                 $duplicateGroups++
                 # Sort by installTime descending, keep first (newest), delete rest
                 $sorted = $group | Sort-Object -Property { [datetime]$_.installTime } -Descending
-                [void]$keptEndpoints.Add($sorted[0])
+                $keptEndpoints.Add($sorted[0])
                 for ($i = 1; $i -lt $sorted.Count; $i++) {
-                    [void]$result.Add($sorted[$i])
+                    $result.Add($sorted[$i])
                 }
             }
         }
@@ -532,6 +662,40 @@ switch ($apiChoice) {
                 $displayCount++
             }
             
+            # Prompt for CSV export
+            Write-Host ""
+            Write-Host "Would you like to export the duplicate endpoints list to a CSV file?" -ForegroundColor Yellow
+            $exportChoice = Read-Host "Export to CSV? (yes/no)"
+            
+            if ($exportChoice -eq "yes") {
+                $defaultPath = Get-DefaultExportPath -FileName "DuplicateEndpoints_$(Get-Date -Format 'yyyyMMdd_HHmmss').csv"
+                Write-Host "Default export path: $defaultPath" -ForegroundColor Gray
+                $csvPath = Read-Host "Enter CSV file path (press Enter for default)"
+                
+                if ([string]::IsNullOrWhiteSpace($csvPath)) {
+                    $csvPath = $defaultPath
+                }
+                
+                try {
+                    $exportData = $result | Select-Object @{N='EndpointName';E={$_.name}}, 
+                                                          @{N='EndpointId';E={$_.id}}, 
+                                                          @{N='InstallTime';E={$_.installTime}},
+                                                          @{N='LastConnected';E={$_.lastConnected}},
+                                                          @{N='ConnectionStatus';E={$_.connectionStatus}},
+                                                          @{N='Platform';E={$_.platform}},
+                                                          @{N='OSName';E={$_.osName}},
+                                                          @{N='OSVersion';E={$_.osVersion}},
+                                                          @{N='AgentVersion';E={$_.agentVersion}},
+                                                          @{N='PolicyName';E={$_.policyName}},
+                                                          @{N='Action';E={'DELETE'}}
+                    Export-ToCsv -Data $exportData -Path $csvPath
+                    Write-Host "Successfully exported $($result.Count) duplicate endpoint(s) to: $csvPath" -ForegroundColor Green
+                }
+                catch {
+                    Write-Host "Failed to export CSV: $($_.Exception.Message)" -ForegroundColor Red
+                }
+            }
+            
             Write-Host ""
             Write-Host "============================================" -ForegroundColor Red
             Write-Host "  WARNING" -ForegroundColor Red
@@ -554,10 +718,10 @@ switch ($apiChoice) {
             
             # Process in batches to stay within API limits (max 10 per batch to build reasonable filter strings)
             $batchSize = 10
-            $batches = [System.Collections.ArrayList]@()
+            $batches = [System.Collections.Generic.List[object]]::new()
             for ($i = 0; $i -lt $result.Count; $i += $batchSize) {
                 $batch = $result[$i..[Math]::Min($i + $batchSize - 1, $result.Count - 1)]
-                [void]$batches.Add($batch)
+                $batches.Add($batch)
             }
             
             $totalDeleted = 0
