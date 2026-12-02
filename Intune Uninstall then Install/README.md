@@ -48,7 +48,7 @@ This package installs the CyberArk EPM agent, or uninstalls and reinstalls an ol
 
 > **Secrets:** the installation key and secure token are stored in plain text inside the package. Do **not** commit the edited script to a shared or public repo. Restrict who can read the `.intunewin` file and who can administer the app in Intune.
 
-> **Recommended:** make sure the script runs in a 64-bit PowerShell process. Intune's agent can launch install commands in 32-bit PowerShell, which redirects the registry path `HKLM:\SOFTWARE\Viewfinity\Agent` to `WOW6432Node` and makes the version check fail (the script then logs a warning and takes no action). Adding a 64-bit relaunch block at the top of the script avoids this.
+> **Required: run the script in 64-bit PowerShell.** The Intune Management Extension is a 32-bit process, so a plain `powershell.exe` install command starts 32-bit PowerShell. That redirects `C:\Program Files` to `Program Files (x86)` and `HKLM:\SOFTWARE\Viewfinity\Agent` to `WOW6432Node`. The script then can't find the agent or its `Version`, takes the wrong branch, and Intune can report errors such as `0x80070000`. Use the `sysnative` install command shown in the Program table below, which launches 64-bit PowerShell.
 
 ## 3. Build the .intunewin package
 
@@ -74,12 +74,14 @@ Go to **Intune admin center** (intune.microsoft.com) → **Apps** → **Windows*
 ### Program
 | Field | Value |
 |---|---|
-| Install command | `powershell.exe -ExecutionPolicy Bypass -NoProfile -File .\IntuneEPMUpgradeScript.ps1` |
+| Install command | `%SystemRoot%\sysnative\WindowsPowerShell\v1.0\powershell.exe -ExecutionPolicy Bypass -NoProfile -File .\IntuneEPMUpgradeScript.ps1` |
 | Uninstall command | `cmd.exe /c exit 0` (placeholder; this app doesn't remove the agent) |
 | Installation time required | `60` minutes |
 | Allow available uninstall | No |
 | Install behavior | **System** |
 | Device restart behavior | Determine behavior based on return codes |
+
+> The install command uses `%SystemRoot%\sysnative\...` on purpose. Don't change it to plain `powershell.exe`.
 
 **Return codes:** keep the defaults (`0` success, `1707` success, `3010` soft reboot, `1641` hard reboot, `1618` retry).
 
@@ -165,6 +167,7 @@ Common issues:
 - **"MSI not found" or "Config file not found":** file names in the source folder don't match what the script expects. Rebuild the package.
 - **App shows *Not detected* after install:** the detection script isn't returning exit `0` with stdout output, or the upgrade didn't complete. Check the `Version` registry value, `EPM_Uninstall.log` and `EPM_Install.log`.
 - **Install exit code 1603 or 1618:** another installer is running, or the MSI failed. Check `EPM_Install.log`.
+- **Error `0x80070000`, or the script takes the wrong branch:** the install command is running 32-bit PowerShell. Use the `sysnative` install command from section 4.
 - **Upgrade skipped:** the installed `Version` is already `$minimumVersion` or newer, the value is missing or unparseable (the script logs a warning), or the registry was read from the 32-bit view.
 
 ## 6. Roll out
