@@ -46,6 +46,10 @@ This package installs the CyberArk EPM agent, or uninstalls and reinstalls an ol
 
 > **Secure token optional:** if the old tenant's secure token is not used (for example, Agent self-defense is not enabled), replace the `<old tenant secure token>` placeholder with empty double quotes (`""`). Otherwise the literal placeholder text is passed to the uninstaller as the token. This applies to `$uninstallSecureToken` (and to `$secureToken` in `IntuneEPMUpgradeScript`).
 
+> **Replace every placeholder:** the script passes `$InstallationKey` to the MSI exactly as written. If it still contains `<new tenant installation key>`, the install fails with exit code **1603** (`VerifyConfigurationSignature`, `Decode64InstKey ... Inconsistent inst. key`). Make sure `$InstallationKey` is the real key from the new tenant, and that `$uninstallSecureToken` is either the real token or `""`.
+
+> **Running applications are not closed:** the script does not stop any processes (PowerShell, IDEs, Edge, etc.). It also passes `MSIRESTARTMANAGERCONTROL="Disable" MSIDISABLERMRESTART=1 REBOOT=ReallySuppress` (the `$noCloseArgs` variable) to both the uninstall and the install, so Windows Installer's Restart Manager can't close them either. Files that are in use are replaced at the next reboot, and the MSI returns `3010`, which the script treats as success. No restart is forced.
+
 > **Secrets:** the installation key and secure token are stored in plain text inside the package. Do **not** commit the edited script to a shared or public repo. Restrict who can read the `.intunewin` file and who can administer the app in Intune.
 
 > **Required: run the script in 64-bit PowerShell.** The Intune Management Extension is a 32-bit process, so a plain `powershell.exe` install command starts 32-bit PowerShell. That redirects `C:\Program Files` to `Program Files (x86)` and `HKLM:\SOFTWARE\Viewfinity\Agent` to `WOW6432Node`. The script then can't find the agent or its `Version`, takes the wrong branch, and Intune can report errors such as `0x80070000`. Use the `sysnative` install command shown in the Program table below, which launches 64-bit PowerShell.
@@ -166,7 +170,8 @@ Test the script outside Intune first, as SYSTEM, which is how Intune will run it
 Common issues:
 - **"MSI not found" or "Config file not found":** file names in the source folder don't match what the script expects. Rebuild the package.
 - **App shows *Not detected* after install:** the detection script isn't returning exit `0` with stdout output, or the upgrade didn't complete. Check the `Version` registry value, `EPM_Uninstall.log` and `EPM_Install.log`.
-- **Install exit code 1603 or 1618:** another installer is running, or the MSI failed. Check `EPM_Install.log`.
+- **Install exit code 1603:** the MSI failed. Check `EPM_Install.log` (search for `Return value 3`). A common cause is an invalid `$InstallationKey`: the log shows `Decode64InstKey. Inconsistent inst. key` when the placeholder text (or a truncated key) was used.
+- **Install exit code 1618:** another installer is running. Retry later.
 - **Error `0x80070000`, or the script takes the wrong branch:** the install command is running 32-bit PowerShell. Use the `sysnative` install command from section 4.
 - **Upgrade skipped:** the installed `Version` is already `$minimumVersion` or newer, the value is missing or unparseable (the script logs a warning), or the registry was read from the 32-bit view.
 
@@ -179,5 +184,6 @@ Common issues:
 
 ## Notes
 
+- A pending reboot (exit `3010`) can occur because running apps are intentionally not closed. The agent may not be fully active until the device restarts.
 - This app has no real uninstall or rollback. To revert a device, you'd have to reinstall the previous agent and configuration.
 - If you update the script or the MSI, rebuild the `.intunewin` and upload it to the existing app via **Properties → App information → Edit**.
