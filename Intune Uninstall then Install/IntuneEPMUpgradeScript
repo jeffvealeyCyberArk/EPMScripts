@@ -15,10 +15,10 @@
 #>
 
 # 1. Configuration Variables
-$oldTenantURL         = "na173.epm.cyberark.com"
+$oldTenantURL         = "<old tenant host, e.g. naXXX.epm.cyberark.com>"
 $msiPath              = "$PSScriptRoot\VFAgentSetupX64.msi"
 $configFile           = "$PSScriptRoot\CyberArkEPMAgentSetupWindows.config"
-$InstallationKey      = "***REMOVED***"
+$InstallationKey      = "<new tenant installation key>"
 $agentExe             = "C:\Program Files\CyberArk\Endpoint Privilege Manager\Agent\vf_agent.exe"
 $regPath              = "HKLM:\SOFTWARE\Viewfinity\Agent"
 $logDir               = "C:\Windows\Temp"
