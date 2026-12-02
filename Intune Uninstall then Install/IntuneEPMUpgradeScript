@@ -27,7 +27,8 @@ $uninstallLog         = "$logDir\EPM_Uninstall.log"
 
 # Optional: secure token used to authorize uninstall of the existing agent.
 # Leave empty ("") to attempt uninstall without a token.
-$uninstallSecureToken = "***REMOVED***"
+# If the uninstall secure token is not used, replace the placeholder with empty double quotes: $uninstallSecureToken = ""
+$uninstallSecureToken = "<old tenant secure token>"
 
 # Agent product name as shown in Programs and Features (used to find the installed ProductCode)
 $agentDisplayName     = "*Endpoint Privilege Manager Agent*"

@@ -41,6 +41,8 @@ This package installs the CyberArk EPM agent, or over-installs it to migrate an 
    ```
 4. File names must match the script exactly. It expects `VFAgentSetupX64.msi` and `CyberArkEPMAgentSetupWindows.config`.
 
+> **Secure token optional:** if the old tenant's secure token is not used (for example, Agent self-defense is not enabled), replace the `<old tenant secure token>` placeholder with empty double quotes (`""`). Otherwise the literal placeholder text is passed to the installer as the token. This applies to `$secureToken` in `IntuneUpgradeScriptPANW` and `$uninstallSecureToken` in `IntuneEPMUpgradeScript`.
+
 > **Secrets:** the installation key and secure token are stored in plain text inside the package. Do **not** commit the edited script to a shared or public repo. Restrict who can read the `.intunewin` file and who can administer the app in Intune.
 
 > **Recommended:** make sure the script runs in a 64-bit PowerShell process. Intune's agent can launch install commands in 32-bit PowerShell, which redirects the registry path `HKLM:\SOFTWARE\Viewfinity\Agent` to `WOW6432Node` and makes the tenant check fail silently. Adding a 64-bit relaunch block at the top of the script avoids this.
