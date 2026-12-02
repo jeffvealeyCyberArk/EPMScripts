@@ -11,6 +11,8 @@
       SECURE_TOKEN is only valid for silent uninstall and is required only when Agent self-defense is enabled.
     - The uninstall secure token is OPTIONAL. If $uninstallSecureToken is empty, the uninstall is
       attempted without it (works only if Agent self-defense is not enabled).
+    - Running applications (PowerShell, IDEs, Edge, etc.) are never closed. The script does not stop
+      any processes, and Windows Installer's Restart Manager is disabled so it cannot close them either.
     - Exit codes 3010 / 1641 (reboot required) are treated as success; no reboot is forced.
 #>
 
@@ -39,6 +41,11 @@ $agentDisplayName     = "*Endpoint Privilege Manager Agent*"
 $fullUninstall        = $true
 
 $successCodes = @(0, 1641, 3010)
+
+# Never close running applications (PowerShell, IDEs, Edge, etc.) to complete the MSI operation.
+# Disabling Windows Installer's Restart Manager stops it from closing/restarting apps that hold files
+# in use; any locked files are handled at the next reboot (exit 3010, treated as success).
+$noCloseArgs = 'MSIRESTARTMANAGERCONTROL="Disable" MSIDISABLERMRESTART=1 REBOOT=ReallySuppress'
 
 # 2. Helper functions
 function Invoke-Msi {
@@ -90,7 +97,7 @@ function Uninstall-EPMAgent {
         Write-Output "ProductCode not found; falling back to MSI package for uninstall."
     }
 
-    $args = "/x $target /qn /norestart /l*v `"$uninstallLog`""
+    $args = "/x $target /qn /norestart $noCloseArgs /l*v `"$uninstallLog`""
     if ($fullUninstall) {
         $args += " FULL_UNINSTALL=`"YES`""
     }
@@ -114,7 +121,7 @@ function Uninstall-EPMAgent {
 
 function Install-EPMAgent {
     Write-Output "Installing CyberArk EPM Agent..."
-    $args = "/i `"$msiPath`" INSTALLATIONKEY=`"$InstallationKey`" CONFIGURATION=`"$configFile`" /qn /norestart /l*v `"$installLog`""
+    $args = "/i `"$msiPath`" INSTALLATIONKEY=`"$InstallationKey`" CONFIGURATION=`"$configFile`" /qn /norestart $noCloseArgs /l*v `"$installLog`""
     Invoke-Msi -Arguments $args -Description "Agent installation"
 }
 
