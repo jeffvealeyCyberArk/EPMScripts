@@ -11,6 +11,7 @@ EPMScripts/
 ├── Delete Duplicate Endpoints/
 ├── Delete Old Agent Versions/
 ├── Delete Stale Endpoints/
+├── Intune Uninstall then Install/
 ├── SSL Inspection/
 └── .gitignore
 ```
@@ -20,6 +21,7 @@ EPMScripts/
 | [`Delete Duplicate Endpoints`](./Delete%20Duplicate%20Endpoints) | Identifies and removes duplicate endpoint agent entries from an EPM Set. See the script/README inside this folder for setup and usage details. |
 | [`Delete Old Agent Versions`](./Delete%20Old%20Agent%20Versions) | Identifies and removes endpoints running agent versions older than a specified version threshold. Displays version distribution across your environment, exports affected endpoints to CSV, and requires confirmation before deletion. Supports both the legacy Computers API and the modern Endpoints API, and both legacy and OAuth2 (CyberArk Identity/ISPSS) authentication. See the script/README inside this folder for setup and usage details. |
 | [`Delete Stale Endpoints`](./Delete%20Stale%20Endpoints) | Identifies and removes endpoint agents that haven't connected (or been installed) within a configurable number of days. Supports both the legacy Computers API and the modern Endpoints API, and both legacy and OAuth2 (CyberArk Identity/ISPSS) authentication. See the script/README inside this folder for setup and usage details. |
+| [`Intune Uninstall then Install`](./Intune%20Uninstall%20then%20Install) | Intune Win32 app scripts for migrating CyberArk EPM agents between tenants. Uninstalls the existing agent (optionally using a secure token when agent self-defense is enabled), then installs the new agent against the new tenant; devices with no agent get a fresh install, and devices registered elsewhere are left alone. **Windows (PowerShell) only.** See the README inside this folder for packaging and deployment steps. |
 | [`SSL Inspection`](./SSL%20Inspection) | Tests SSL/TLS certificates for CyberArk EPM service URLs to detect if SSL inspection/decryption is occurring. Helps identify proxy or firewall configurations that may cause agent communication issues. Supports all EPM regions and can test by region or specific tenant server. **Available for both Windows (PowerShell) and macOS/Linux (Bash).** See the script/README inside this folder for setup and usage details. |
 
 > Each folder is self-contained — open it for the script itself and any folder-specific documentation before running anything against a production EPM tenant.
@@ -29,6 +31,7 @@ EPMScripts/
 ### Prerequisites
 
 - **PowerShell 5.1+** (Windows PowerShell) or **PowerShell 7+** (cross-platform) for PowerShell scripts.
+- **Microsoft Win32 Content Prep Tool** and Intune permissions for the Intune scripts.
 - **Bash** and **curl** for the SSL Inspection shell script (macOS/Linux).
 - Network access to your EPM cloud tenant.
 - An EPM account (or service user) with sufficient permissions in the target Set for the action the script performs — see the individual script's documentation for exact requirements.
