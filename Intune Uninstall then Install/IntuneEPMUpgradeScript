@@ -15,7 +15,8 @@
 #>
 
 # 1. Configuration Variables
-$oldTenantURL         = "<old tenant host, e.g. naXXX.epm.cyberark.com>"
+# Agents with a version lower than this are uninstalled and replaced (26.10.x and newer are left alone)
+$minimumVersion       = [version]"26.10.0"
 $msiPath              = "$PSScriptRoot\VFAgentSetupX64.msi"
 $configFile           = "$PSScriptRoot\CyberArkEPMAgentSetupWindows.config"
 $InstallationKey      = "<new tenant installation key>"
@@ -59,6 +60,19 @@ function Get-InstalledAgentProductCode {
         Where-Object { $_.DisplayName -like $agentDisplayName -and $_.PSChildName -match '^\{[0-9A-Fa-f-]{36}\}$' } |
         Select-Object -First 1
     if ($entry) { return $entry.PSChildName }
+    return $null
+}
+
+function Get-InstalledAgentVersion {
+    # Version is stored as a REG_SZ named "Version" under HKLM:\SOFTWARE\Viewfinity\Agent
+    try {
+        $raw = (Get-ItemProperty -Path $regPath -Name "Version" -ErrorAction Stop).Version
+    } catch {
+        return $null
+    }
+    if ($raw -and $raw -match '\d+(\.\d+){1,3}') {
+        return [version]$Matches[0]
+    }
     return $null
 }
 
@@ -116,23 +130,19 @@ if (-not (Test-Path $configFile)) {
 
 # 4. Check if the Agent is currently installed
 if (Test-Path $agentExe) {
-    Write-Output "CyberArk EPM Agent is installed. Checking tenant registration..."
-    $registeredAt = $null
-
-    try {
-        $registeredAt = (Get-ItemProperty -Path $regPath -Name "RegisteredAt" -ErrorAction Stop).RegisteredAt
-    } catch {
-        Write-Output "Could not read Registry. Proceeding with caution."
-    }
+    Write-Output "CyberArk EPM Agent is installed. Checking agent version..."
+    $installedVersion = Get-InstalledAgentVersion
 
     # 5. Evaluate Migration Status
-    if ($registeredAt -match [regex]::Escape($oldTenantURL)) {
-        Write-Output "Agent is on the old tenant ($registeredAt). Executing uninstall then install migration..."
+    if (-not $installedVersion) {
+        Write-Warning "Could not determine the installed agent version. No action taken."
+    } elseif ($installedVersion -lt $minimumVersion) {
+        Write-Output "Agent version $installedVersion is older than $minimumVersion. Executing uninstall then install migration..."
         Uninstall-EPMAgent
         Install-EPMAgent
-        Write-Output "Migration to new tenant complete."
+        Write-Output "Migration to new agent version complete."
     } else {
-        Write-Output "Agent is installed but does not belong to the old tenant ($registeredAt). No action required."
+        Write-Output "Agent version $installedVersion is $minimumVersion or newer. No action required."
     }
 
 } else {

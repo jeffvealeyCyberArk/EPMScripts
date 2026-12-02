@@ -1,14 +1,17 @@
-# CyberArk EPM Agent Tenant Migration via Intune (Win32 app)
+# CyberArk EPM Agent Uninstall then Install via Intune (Win32 app)
 
-This package installs the CyberArk EPM agent, or over-installs it to migrate an agent from an old EPM tenant to a new one. It is deployed to Windows devices as an Intune **Win32 app**.
+This package installs the CyberArk EPM agent, or uninstalls and reinstalls an older agent (for example, to move it to a new EPM tenant). It is deployed to Windows devices as an Intune **Win32 app**.
 
-`IntuneUpgradeScriptPANW` behaves as follows:
+`IntuneEPMUpgradeScript` decides what to do by comparing the agent's installed version with `$minimumVersion` (default `26.10.0`). The installed version is the `Version` value (REG_SZ, for example `26.6.23198`) under `HKLM:\SOFTWARE\Viewfinity\Agent`.
 
 | Device state | Action |
 |---|---|
-| Agent not installed | Fresh install against the new tenant |
-| Agent installed, registered to the old tenant | Over-install migration using the old tenant's secure token |
-| Agent installed, registered elsewhere | No action |
+| Agent not installed | Fresh install |
+| Agent installed, version **older** than `$minimumVersion` | Uninstall (optionally with the secure token), then install the new agent |
+| Agent installed, version `$minimumVersion` **or newer** | No action |
+| Agent installed, version can't be read | Warning logged, no action |
+
+> `IntuneUpgradeScriptPANW` is an earlier variant that over-installs instead of uninstalling, and decides by matching the `RegisteredAt` registry value against an old tenant hostname (`$oldTenantURL`). It does not use the version check. The rest of this guide covers `IntuneEPMUpgradeScript`.
 
 > **Why a Win32 app and not a Platform script?** The script needs the MSI and the config file next to it (`$PSScriptRoot`). Platform scripts upload only the `.ps1`. A Win32 app bundles all three files.
 
@@ -17,46 +20,46 @@ This package installs the CyberArk EPM agent, or over-installs it to migrate an 
 ## 1. Prerequisites
 
 - Intune permissions to create apps and assignments (for example, the *Application Manager* role).
-- A Windows 10/11 test device that is Intune-enrolled and has the old-tenant agent installed. A second, clean device is useful for testing the fresh-install path.
+- A Windows 10/11 test device that is Intune-enrolled and has an agent older than your target version installed. A second, clean device is useful for testing the fresh-install path.
 - A workstation to build the package, with [Microsoft Win32 Content Prep Tool](https://github.com/microsoft/Microsoft-Win32-Content-Prep-Tool) (`IntuneWinAppUtil.exe`) downloaded.
 - From your **new** EPM tenant:
   - `VFAgentSetupX64.msi`
   - `CyberArkEPMAgentSetupWindows.config`
   - The **Installation Key** (used as `$InstallationKey`)
-- From your **old** EPM tenant: the **Secure Token** (used as `$secureToken`).
-- The old tenant hostname (used as `$oldTenantURL`).
+- Optional: the **Secure Token** for uninstalling the existing agent (used as `$uninstallSecureToken`). Required only when Agent self-defense is enabled.
+- The minimum agent version to keep (used as `$minimumVersion`). Agents older than this are replaced.
 
 ## 2. Prepare the source folder
 
 1. Create a clean folder, for example `C:\Packaging\EPM\source`.
 2. Copy these three files into it:
-   - `IntuneUpgradeScriptPANW`, **renamed to `IntuneUpgradeScriptPANW.ps1`**
+   - `IntuneEPMUpgradeScript`, **renamed to `IntuneEPMUpgradeScript.ps1`**
    - `VFAgentSetupX64.msi`
    - `CyberArkEPMAgentSetupWindows.config`
 3. Edit the variables at the top of the `.ps1`:
    ```powershell
-   $oldTenantURL    = "<old tenant host, e.g. naXXX.epm.cyberark.com>"
-   $InstallationKey = "<new tenant installation key>"
-   $secureToken     = "<old tenant secure token>"
+   $minimumVersion       = [version]"26.10.0"
+   $InstallationKey      = "<new tenant installation key>"
+   $uninstallSecureToken = "<old tenant secure token>"
    ```
 4. File names must match the script exactly. It expects `VFAgentSetupX64.msi` and `CyberArkEPMAgentSetupWindows.config`.
 
-> **Secure token optional:** if the old tenant's secure token is not used (for example, Agent self-defense is not enabled), replace the `<old tenant secure token>` placeholder with empty double quotes (`""`). Otherwise the literal placeholder text is passed to the installer as the token. This applies to `$secureToken` in `IntuneUpgradeScriptPANW` and `$uninstallSecureToken` in `IntuneEPMUpgradeScript`.
+> **Secure token optional:** if the old tenant's secure token is not used (for example, Agent self-defense is not enabled), replace the `<old tenant secure token>` placeholder with empty double quotes (`""`). Otherwise the literal placeholder text is passed to the uninstaller as the token. This applies to `$uninstallSecureToken` (and to `$secureToken` in `IntuneEPMUpgradeScript`).
 
 > **Secrets:** the installation key and secure token are stored in plain text inside the package. Do **not** commit the edited script to a shared or public repo. Restrict who can read the `.intunewin` file and who can administer the app in Intune.
 
-> **Recommended:** make sure the script runs in a 64-bit PowerShell process. Intune's agent can launch install commands in 32-bit PowerShell, which redirects the registry path `HKLM:\SOFTWARE\Viewfinity\Agent` to `WOW6432Node` and makes the tenant check fail silently. Adding a 64-bit relaunch block at the top of the script avoids this.
+> **Recommended:** make sure the script runs in a 64-bit PowerShell process. Intune's agent can launch install commands in 32-bit PowerShell, which redirects the registry path `HKLM:\SOFTWARE\Viewfinity\Agent` to `WOW6432Node` and makes the version check fail (the script then logs a warning and takes no action). Adding a 64-bit relaunch block at the top of the script avoids this.
 
 ## 3. Build the .intunewin package
 
 From a command prompt in the folder containing `IntuneWinAppUtil.exe`:
 
 ```cmd
-IntuneWinAppUtil.exe -c "C:\Packaging\EPM\source" -s "IntuneUpgradeScriptPANW.ps1" -o "C:\Packaging\EPM\output" -q
+IntuneWinAppUtil.exe -c "C:\Packaging\EPM\source" -s "IntuneEPMUpgradeScript.ps1" -o "C:\Packaging\EPM\output" -q
 ```
 
 - `-c` is the source folder, `-s` is the setup file, `-o` is the output folder, and `-q` runs quietly.
-- The output is `C:\Packaging\EPM\output\IntuneUpgradeScriptPANW.intunewin`.
+- The output is `C:\Packaging\EPM\output\IntuneEPMUpgradeScript.intunewin`.
 
 ## 4. Create the app in Intune
 
@@ -64,14 +67,14 @@ Go to **Intune admin center** (intune.microsoft.com) → **Apps** → **Windows*
 
 ### App information
 - **Select app package file:** upload the `.intunewin` file.
-- **Name:** `CyberArk EPM Agent - Tenant Migration`
+- **Name:** `CyberArk EPM Agent - Uninstall then Install`
 - **Description:** short summary of what the app does.
 - **Publisher:** your organization or CyberArk.
 
 ### Program
 | Field | Value |
 |---|---|
-| Install command | `powershell.exe -ExecutionPolicy Bypass -NoProfile -File .\IntuneUpgradeScriptPANW.ps1` |
+| Install command | `powershell.exe -ExecutionPolicy Bypass -NoProfile -File .\IntuneEPMUpgradeScript.ps1` |
 | Uninstall command | `cmd.exe /c exit 0` (placeholder; this app doesn't remove the agent) |
 | Installation time required | `60` minutes |
 | Allow available uninstall | No |
@@ -85,15 +88,16 @@ Go to **Intune admin center** (intune.microsoft.com) → **Apps** → **Windows*
 - **Minimum operating system:** Windows 10 1607 (or your fleet's minimum)
 
 ### Detection rules
-Use **Custom detection script** (not a simple file-exists rule). A file check would mark old-tenant machines as already installed and the migration would never run.
+Use **Custom detection script** (not a simple file-exists rule). A file check would mark outdated machines as already installed and the upgrade would never run.
 
-Save this as `EPM-Detect.ps1` and upload it. Replace the hostname with your old tenant.
+Save this as `EPM-Detect.ps1` and upload it. Keep `$minimumVersion` the same as in the install script.
 
 ```powershell
+$minimumVersion = [version]"26.10.0"
 $exe = "C:\Program Files\CyberArk\Endpoint Privilege Manager\Agent\vf_agent.exe"
-$reg = (Get-ItemProperty "HKLM:\SOFTWARE\Viewfinity\Agent" -ErrorAction SilentlyContinue).RegisteredAt
-if ((Test-Path $exe) -and $reg -and ($reg -notlike "*<old tenant host>*")) {
-    Write-Output "Installed on new tenant"
+$raw = (Get-ItemProperty "HKLM:\SOFTWARE\Viewfinity\Agent" -ErrorAction SilentlyContinue).Version
+if ((Test-Path $exe) -and $raw -and ($raw -match '\d+(\.\d+){1,3}') -and ([version]$Matches[0] -ge $minimumVersion)) {
+    Write-Output "Installed, version $raw"
     exit 0
 }
 exit 1
@@ -126,10 +130,10 @@ Test the script outside Intune first, as SYSTEM, which is how Intune will run it
 3. In that shell, run:
    ```powershell
    cd C:\Temp\EPMTest
-   .\IntuneUpgradeScriptPANW.ps1
+   .\IntuneEPMUpgradeScript.ps1
    Write-Host "Exit code: $LASTEXITCODE"
    ```
-4. Run the detection script the same way and confirm it prints `Installed on new tenant` only after a successful migration.
+4. Run the detection script the same way and confirm it prints `Installed, version ...` only once the agent is at or above `$minimumVersion`.
 
 ### 5b. Pilot deployment through Intune
 
@@ -142,34 +146,35 @@ Test the script outside Intune first, as SYSTEM, which is how Intune will run it
 
 | Check | How |
 |---|---|
-| Intune status | **Apps → CyberArk EPM Agent - Tenant Migration → Device install status** shows *Installed* |
+| Intune status | **Apps → CyberArk EPM Agent - Uninstall then Install → Device install status** shows *Installed* |
 | Agent present | `C:\Program Files\CyberArk\Endpoint Privilege Manager\Agent\vf_agent.exe` exists |
-| Tenant | `(Get-ItemProperty "HKLM:\SOFTWARE\Viewfinity\Agent").RegisteredAt` shows the **new** tenant |
+| Version | `(Get-ItemProperty "HKLM:\SOFTWARE\Viewfinity\Agent").Version` is `$minimumVersion` or newer |
 | EPM console | The device appears in the new tenant's console and checks in |
-| Old-tenant device | It is no longer reporting to the old tenant (or is marked for cleanup) |
+| Upgraded device | It checks in to the tenant in your config file (and, for a tenant move, no longer reports to the old tenant) |
 
 ### 5d. Logs for troubleshooting
 
 | Log | Location |
 |---|---|
+| MSI uninstall log | `C:\Windows\Temp\EPM_Uninstall.log` |
 | MSI install log | `C:\Windows\Temp\EPM_Install.log` |
 | Intune Management Extension | `C:\ProgramData\Microsoft\IntuneManagementExtension\Logs\IntuneManagementExtension.log` and `AppWorkload.log` |
 | Script output | In `IntuneManagementExtension.log`; or add `Start-Transcript` to the script |
 
 Common issues:
 - **"MSI not found" or "Config file not found":** file names in the source folder don't match what the script expects. Rebuild the package.
-- **App shows *Not detected* after install:** the detection script isn't returning exit `0` with stdout output, or the migration didn't complete. Check `RegisteredAt` and `EPM_Install.log`.
+- **App shows *Not detected* after install:** the detection script isn't returning exit `0` with stdout output, or the upgrade didn't complete. Check the `Version` registry value, `EPM_Uninstall.log` and `EPM_Install.log`.
 - **Install exit code 1603 or 1618:** another installer is running, or the MSI failed. Check `EPM_Install.log`.
-- **Migration skipped:** `RegisteredAt` didn't match `$oldTenantURL`, or the registry was read from the 32-bit view.
+- **Upgrade skipped:** the installed `Version` is already `$minimumVersion` or newer, the value is missing or unparseable (the script logs a warning), or the registry was read from the 32-bit view.
 
 ## 6. Roll out
 
 1. Review pilot results for a few days.
 2. Expand assignments to larger groups in waves, still as **Required**.
 3. Monitor **Device install status** and **Install status** reports.
-4. Once the migration is complete, remove the old tenant's secure token from the package, or retire the app.
+4. Once the rollout is complete, remove the secure token from the package, or retire the app.
 
 ## Notes
 
-- This app has no real uninstall or rollback. To revert a device to the old tenant, you'd have to reinstall using the old tenant's configuration.
+- This app has no real uninstall or rollback. To revert a device, you'd have to reinstall the previous agent and configuration.
 - If you update the script or the MSI, rebuild the `.intunewin` and upload it to the existing app via **Properties → App information → Edit**.
