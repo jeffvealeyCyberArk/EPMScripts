@@ -13,6 +13,8 @@ This package installs the CyberArk EPM agent, or uninstalls and reinstalls an ol
 
 > `IntuneUpgradeScriptPANW` is an earlier variant that over-installs instead of uninstalling, and decides by matching the `RegisteredAt` registry value against an old tenant hostname (`$oldTenantURL`). It does not use the version check. The rest of this guide covers `IntuneEPMUpgradeScript`.
 
+> **Using SCCM instead of Intune?** See [section 7](#7-deploying-with-sccm-configuration-manager).
+
 > **Why a Win32 app and not a Platform script?** The script needs the MSI and the config file next to it (`$PSScriptRoot`). Platform scripts upload only the `.ps1`. A Win32 app bundles all three files.
 
 ---
@@ -181,6 +183,56 @@ Common issues:
 2. Expand assignments to larger groups in waves, still as **Required**.
 3. Monitor **Device install status** and **Install status** reports.
 4. Once the rollout is complete, remove the secure token from the package, or retire the app.
+
+## 7. Deploying with SCCM (Configuration Manager)
+
+`IntuneEPMUpgradeScript` can also be deployed with SCCM without code changes. Prepare the source folder as in section 2, then use the settings below. These settings have not been validated in a ConfigMgr environment, so test on a pilot collection first.
+
+### Create the Application
+
+1. Copy the source folder (`IntuneEPMUpgradeScript.ps1`, `VFAgentSetupX64.msi`, `CyberArkEPMAgentSetupWindows.config`) to a share that the ConfigMgr site server can read.
+2. In the Configuration Manager console, create a **Script Installer** application (manual deployment type) and point the content location to that share.
+3. Set the deployment type:
+
+| Setting | Value |
+|---|---|
+| Installation program | `powershell.exe -ExecutionPolicy Bypass -NoProfile -File .\IntuneEPMUpgradeScript.ps1` |
+| Install behavior | **Install for system** |
+| Logon requirement | **Whether or not a user is logged on** |
+| Maximum allowed run time | 60 minutes (the uninstall plus install can be slow) |
+| Content download option | **Download content from distribution point and run locally** |
+
+The ConfigMgr client runs as SYSTEM, so `#Requires -RunAsAdministrator` passes. On 64-bit Windows the client launches 64-bit PowerShell, so the 32-bit registry redirect described in section 2 does not normally apply. Confirm this on a test device.
+
+Use **Download content and run locally** so that `$PSScriptRoot` resolves to the client cache (`C:\Windows\ccmcache\...`), where the MSI and config file sit next to the script. Running from the distribution point over UNC is not recommended under SYSTEM.
+
+### Detection method
+
+The script exits `0` on its "no action" and "could not determine version" paths. Without a matching detection rule, ConfigMgr reports the app as installed but not detected.
+
+Add a **Registry** detection clause:
+
+| Field | Value |
+|---|---|
+| Hive | `HKEY_LOCAL_MACHINE` |
+| Key | `SOFTWARE\Viewfinity\Agent` |
+| Value | `Version` |
+| Data type | **Version** |
+| Operator | **Greater than or equal to**, value `26.10.0` (match `$minimumVersion`) |
+| 32-bit registry | **Unchecked** (use the 64-bit view) |
+
+If you deploy as a **Package and Program** instead, there is no detection method. Target a collection that excludes devices already at `$minimumVersion`. The script is safe to rerun.
+
+### Return codes
+
+MSI exit codes pass through the script. The ConfigMgr defaults apply: `0` success, `1618` (another install in progress) retry. The script converts `3010` and `1641` to exit `0`, so ConfigMgr does not see a pending reboot. This matches the "never force a reboot" design. If you want ConfigMgr to track the pending reboot, change the script to exit `3010` and keep the default soft-reboot mapping.
+
+### Things to watch
+
+- **Existing SCCM app for the old agent:** If the old agent was deployed through SCCM, retire it or make this app **supersede** it. Otherwise the old app's detection rule may fail against the new agent version, and SCCM may reinstall the old agent in a loop.
+- **Maintenance windows:** A required deployment waits for the device's maintenance window unless you allow installs outside it.
+- **Secrets:** The installation key and tokens are stored in plain text in the content library and on every distribution point. Restrict who can read the source share and who can administer the app and its content.
+- **Logs:** The script writes `C:\Windows\Temp\EPM_Install.log` and `EPM_Uninstall.log`. On the client, also check `C:\Windows\CCM\Logs\AppEnforce.log` and `execmgr.log`. The verbose MSI log can record the installation key, so protect these logs too.
 
 ## Notes
 
