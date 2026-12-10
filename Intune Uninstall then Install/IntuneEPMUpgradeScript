@@ -135,6 +135,14 @@ if (-not (Test-Path $configFile)) {
     exit 1
 }
 
+# Remove any Mark of the Web (Zone.Identifier) from the package files so a downloaded or copied
+# MSI/config is not blocked or prompted by SmartScreen / policy. This cannot unblock the script
+# itself (it is checked before it runs); see the README for that.
+foreach ($f in @($msiPath, $configFile)) {
+    try { Unblock-File -Path $f -ErrorAction Stop }
+    catch { Write-Warning "Could not remove Mark of the Web from $f : $($_.Exception.Message)" }
+}
+
 # 4. Check if the Agent is currently installed
 if (Test-Path $agentExe) {
     Write-Output "CyberArk EPM Agent is installed. Checking agent version..."

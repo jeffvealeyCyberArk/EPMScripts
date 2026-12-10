@@ -234,6 +234,18 @@ MSI exit codes pass through the script. The ConfigMgr defaults apply: `0` succes
 - **Secrets:** The installation key and tokens are stored in plain text in the content library and on every distribution point. Restrict who can read the source share and who can administer the app and its content.
 - **Logs:** The script writes `C:\Windows\Temp\EPM_Install.log` and `EPM_Uninstall.log`. On the client, also check `C:\Windows\CCM\Logs\AppEnforce.log` and `execmgr.log`. The verbose MSI log can record the installation key, so protect these logs too.
 
+### Mark of the Web (downloaded files)
+
+Files downloaded from the internet or received by email carry a Mark of the Web (the `Zone.Identifier` stream). Under a `RemoteSigned` or `AllSigned` execution policy, or with SmartScreen enabled, this can block the script or the package files.
+
+- **MSI and config file:** the script now runs `Unblock-File` on both before installing. A failure only logs a warning.
+- **The script itself:** it cannot unblock itself, because PowerShell checks it before it runs. Use one of these:
+  - Unblock the file first: `Unblock-File .\IntuneEPMUpgradeScript.ps1`. If you downloaded a zip, unblock the zip before extracting.
+  - Run it with `-ExecutionPolicy Bypass`, as the install commands in this guide do.
+  - For `AllSigned` environments, sign the script with an Authenticode code-signing certificate that the devices trust, and re-sign it after every edit (including filling in the placeholders).
+- **Intune and SCCM deliveries:** files delivered by the Intune Management Extension or the ConfigMgr client normally have no Mark of the Web. The issue mostly affects manual testing (section 5a) from a downloaded copy.
+- **AppLocker or WDAC:** these policies are separate from the Mark of the Web. They need the script allowed by publisher, hash or path.
+
 ## Notes
 
 - A pending reboot (exit `3010`) can occur because running apps are intentionally not closed. The agent may not be fully active until the device restarts.
