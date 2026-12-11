@@ -11,6 +11,7 @@ EPMScripts/
 ├── Delete Duplicate Endpoints/
 ├── Delete Old Agent Versions/
 ├── Delete Stale Endpoints/
+├── EPM-Copy Set Configuration/
 ├── Intune Uninstall then Install/
 ├── SSL Inspection/
 └── .gitignore
@@ -21,6 +22,7 @@ EPMScripts/
 | [`Delete Duplicate Endpoints`](./Delete%20Duplicate%20Endpoints) | Identifies and removes duplicate endpoint agent entries from an EPM Set. See the script/README inside this folder for setup and usage details. |
 | [`Delete Old Agent Versions`](./Delete%20Old%20Agent%20Versions) | Identifies and removes endpoints running agent versions older than a specified version threshold. Displays version distribution across your environment, exports affected endpoints to CSV, and requires confirmation before deletion. Supports both the legacy Computers API and the modern Endpoints API, and both legacy and OAuth2 (CyberArk Identity/ISPSS) authentication. See the script/README inside this folder for setup and usage details. |
 | [`Delete Stale Endpoints`](./Delete%20Stale%20Endpoints) | Identifies and removes endpoint agents that haven't connected (or been installed) within a configurable number of days. Supports both the legacy Computers API and the modern Endpoints API, and both legacy and OAuth2 (CyberArk Identity/ISPSS) authentication. See the script/README inside this folder for setup and usage details. |
+| [`EPM-Copy Set Configuration`](./EPM-Copy%20Set%20Configuration) | Copies **application policies**, the **application groups** they depend on, and the **general agent configuration** from a source EPM Set into a destination Set. Exports everything to JSON first, offers an *Export only* mode that makes no changes, rewrites set-specific references (application group IDs, end-user dialogs, computer targets), backs up the destination's agent configuration before replacing it, shows a preview and requires typing `yes` before writing, and produces a `Report.csv` of every item. Safe to re-run (existing policies are skipped by name). Uses OAuth2 (CyberArk Identity/ISPSS) authentication. **PowerShell 5.1 or 7.x (Windows, macOS, Linux).** See the README inside this folder for setup and usage details. |
 | [`Intune Uninstall then Install`](./Intune%20Uninstall%20then%20Install) | Intune Win32 app script that upgrades CyberArk EPM agents by version. Compares the installed agent version (the `Version` registry value) with a configurable minimum (`$minimumVersion`, default `26.10.0`): older agents are uninstalled (optionally with a secure token when agent self-defense is enabled) and the new agent is installed, devices with no agent get a fresh install, and agents at or above the minimum are left alone. Can also be used to move agents to a new tenant. **Windows (PowerShell) only.** See the README inside this folder for packaging, detection rule and deployment steps. |
 | [`SSL Inspection`](./SSL%20Inspection) | Tests SSL/TLS certificates for CyberArk EPM service URLs to detect if SSL inspection/decryption is occurring. Helps identify proxy or firewall configurations that may cause agent communication issues. Supports all EPM regions and can test by region or specific tenant server. **Available for both Windows (PowerShell) and macOS/Linux (Bash).** See the script/README inside this folder for setup and usage details. |
 
@@ -36,6 +38,7 @@ EPMScripts/
 - Network access to your EPM cloud tenant.
 - An EPM account (or service user) with sufficient permissions in the target Set for the action the script performs — see the individual script's documentation for exact requirements.
 - Your EPM **Set ID** (for delete scripts).
+- For the OAuth2-based scripts (e.g. EPM-Copy Set Configuration): a CyberArk Identity service user bound to a custom EPM API web app (OAuth2 client) and assigned to an EPM role.
 
 ### Running a script
 
@@ -68,6 +71,8 @@ Some scripts in this repo perform **destructive operations** (deleting endpoint 
 - Review the preview/confirmation output the script shows before it deletes anything.
 - Test against a non-production Set first, if one is available.
 - Confirm you understand what "delete" means for that specific script (e.g., deleting an endpoint entry from EPM does **not** uninstall the agent from the machine).
+
+The **EPM-Copy Set Configuration** script writes to the destination Set (creating policies and application groups, and **replacing** its general agent configuration). Run it in *Export only* mode first, and keep the `DestinationAgentConfiguration_BACKUP_*.json` file it writes in case you need to restore the original configuration.
 
 > **Note:** The SSL Inspection scripts are read-only and do not modify any EPM data — they only test SSL certificates to detect inspection.
 
