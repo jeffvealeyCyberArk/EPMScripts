@@ -16,8 +16,11 @@ Steps for building a sysprepped Windows Server AMI that has the CyberArk EPM age
    - Disables agent self-defense, using the token.
    - Stops the agent services: `vf_agent.exe -StopPasServ` and `-StopServ`.
    - Clears `...\Agent\Trace` and deletes `...\Agent\Config\vf_policies.xml`.
+     If `vf_policies.xml` can't be deleted (after 3 retries), the script shows a warning and carries on.
    - Backs up and deletes the **AgentID** value under `HKLM\SOFTWARE\Viewfinity\Agent`, in both the 64-bit and 32-bit views.
 5. Confirm that it ends with **"EPM Agent Cloning Preparation Complete"**. If it reports errors, do not continue.
+   If the summary warns that `vf_policies.xml` was **not** deleted, delete it manually before continuing. If self-defense is enabled, rerun the script with a secure token first.
+   A note that no AgentID was found is expected if the value was already removed by an earlier run.
 6. **Delete the `AgentID-backup-*.txt` file(s)** that the script writes next to itself, along with the script. Otherwise they become part of the image.
 
 > ⚠️ Do **not** reboot the instance or restart the EPM services after this step. The agent would re-register and undo the prep.

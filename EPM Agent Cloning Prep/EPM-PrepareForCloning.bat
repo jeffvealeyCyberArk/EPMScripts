@@ -45,20 +45,13 @@ echo.
 
 set "RETRY_ATTEMPT=0"
 set "MAX_ATTEMPTS=3"
-set "TOKEN_SKIPPED=0"
-set "NO_SKIP=0"
+set "POLICY_WARN=0"
 
 :TokenRetryLoop
 set "SECURE_TOKEN="
 set /p "SECURE_TOKEN=Enter the secure token (or press ENTER to skip): "
 if "!SECURE_TOKEN!"=="" (
-    if "!NO_SKIP!"=="1" (
-        echo ERROR: A token is required - self-defense is blocking the agent.
-        pause
-        exit /b 1
-    )
     echo Skipping - assuming self-defense is already disabled.
-    set "TOKEN_SKIPPED=1"
     goto TokenComplete
 )
 
@@ -128,24 +121,10 @@ if !DEL_TRY! lss 3 (
     timeout /t 5 /nobreak >nul
     goto PolicyDelRetry
 )
-if "!TOKEN_SKIPPED!"=="1" (
-    echo.
-    echo Could not delete the policy file even though the token step was skipped.
-    echo Self-defense is probably still enabled. A token is now required.
-    echo.
-    set "TOKEN_SKIPPED=0"
-    set "NO_SKIP=1"
-    set "RETRY_ATTEMPT=0"
-    goto TokenRetryLoop
-)
-echo ERROR: Could not delete %CONFIG_FILE%
-echo        Most likely causes: agent self-defense is still enabled, or an
-echo        agent process still has the file open. Agent processes running:
-tasklist /fi "imagename eq vf_*"
-echo        File attributes and permissions:
-attrib "%CONFIG_FILE%"
-icacls "%CONFIG_FILE%"
-set "FAILED=1"
+echo WARNING: Could not delete %CONFIG_FILE%
+echo          Possible causes: agent self-defense is enabled, or an agent
+echo          process still has the file open. Delete it manually before imaging.
+set "POLICY_WARN=1"
 
 :PolicyDone
 echo.
@@ -206,7 +185,12 @@ if "!FAILED!"=="0" (
     echo EPM Agent Cloning Preparation Complete
     echo =====================================
     echo - Agent services stopped
-    echo - Trace folder contents and policy file removed
+    echo - Trace folder contents removed
+    if "!POLICY_WARN!"=="1" (
+        echo - WARNING: vf_policies.xml was NOT deleted - remove it manually
+    ) else (
+        echo - Policy file removed
+    )
     echo - Agent-ID removed from registry ^(backup saved next to this script^)
     echo.
     echo The system is ready for imaging/cloning. DO NOT restart the EPM agent
