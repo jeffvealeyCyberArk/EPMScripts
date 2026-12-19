@@ -32,7 +32,7 @@ It authenticates with **OAuth2 through CyberArk Identity (ISPSS)** and runs on *
 3. Exports the source set's policies, the application groups they use, and its general agent configuration to JSON on disk.
 4. Optionally copies them into the destination set:
    - **Application groups**: matched by name in the destination. Missing custom groups are created.
-   - **Policies**: created in the source set's order, with every source-set reference rewritten or cleared (see [below](#how-set-specific-references-are-handled)).
+   - **Policies**: created in the source set's order, except that a policy referenced by other policies (e.g. a Software Distributor) is created before them. Every source-set reference is rewritten or cleared (see [below](#how-set-specific-references-are-handled)).
    - **General agent configuration**: the destination's current configuration is backed up, then replaced with the source's.
 5. Shows a preview of every planned change and requires you to type `yes` before writing anything.
 6. Writes a `Report.csv` listing every item as **Created**, **Updated**, **Skipped** or **Error**, with the reason.
@@ -44,6 +44,7 @@ It authenticates with **OAuth2 through CyberArk Identity (ISPSS)** and runs on *
 | Default policies (types 1, 2, 3, 7, 8, e.g. `[PM Detect]`, `[AC Block]`) | Not supported by the EPM *Create policy* API. They already exist in every set. |
 | Computer-specific (custom) agent configurations | Each one is tied to an agent ID in the source set. |
 | Custom end-user dialogs | No API is used for them. Policies that reference one fall back to the default dialog of the same type. |
+| Secret keys (e.g. the `SecretKey` of a Privilege Cloud integration policy) | EPM only returns them encrypted. You are asked to re-enter the original 30-character key. Press Enter to skip that policy and recreate it in the console. |
 | Policies whose name already exists in the destination | Skipped by default so the script is safe to re-run (optional rename mode available). |
 
 ## Prerequisites
@@ -166,7 +167,9 @@ Policy definitions contain IDs that only mean something in the source set. The s
 | Policy `Id` | Cleared; EPM assigns a new one. |
 | Inline application definitions (`Applications[].Id`) | Cleared; the API requires an empty Id on create. |
 | Application group references (in `Applications` or parent-process `ApplicationGroupId` patterns) | Rewritten to the destination group's ID. Groups are matched by name, or created first (including groups referenced by other groups). |
-| Nested rules (e.g. restriction rules) | If the API rejects them with *"You cannot create a new … while providing an Id"*, their Ids are cleared and the create is retried. |
+| Nested rules (restriction rules under `AccessControl`) | Ids cleared before create, as the API requires (otherwise: *"You cannot create a new restriction rule while providing an Id"*). |
+| References to other policies (e.g. a *file origin* pattern's `softwareDistributorId`) | The referenced policy is created first and the reference is rewritten to its new ID. If a policy of that name already exists in the destination, the reference points at it. If the referenced policy isn't copied, the referencing policy is skipped with the reason. |
+| Secret keys (`SecretKey`) | Only returned encrypted, so you are prompted for the original key. Press Enter to skip the policy. |
 | End-user dialogs (`UIOnStart`, `UIOnBlock`, `UIOnRestrictedObjectAccess`, ...) | If the destination doesn't have the dialog, the field is reset to the **default dialog** of the same type and the create is retried. Logged in `Report.csv`. |
 | Computer / computer group targets | Policy skipped, or (if you opt in) created inactive and applied to all computers. |
 
@@ -213,6 +216,9 @@ The script is designed to be re-run safely:
 | `Cannot find alert in current set alert list` | Handled automatically (default dialog used). If it persists, the field wasn't found in the policy body. Inspect the policy in `SourcePolicies_*.json`. |
 | `Input parameter for Applications[{n}].id ... is invalid` | The policy references an application group the script couldn't resolve (e.g. a built-in group not returned by the group search). Create or rename the group in the destination to match, then re-run. |
 | `In the Targets section, at least one computer must be specified` | Should not occur with targeted policies copied in this version. Re-target in the console if it does. |
+| `You cannot create a new restriction rule while providing an Id` | `AccessControl` rule Ids are cleared automatically. If you still see this, another section of the policy holds rule Ids. Inspect the policy in `SourcePolicies_*.json`. |
+| `...softwareDistributorId=... value is invalid` | The referenced Software Distributor policy wasn't copied (see its row in `Report.csv`). Copy it, or create a policy of the same name in the destination, then re-run. |
+| `size must be between 30 and 30` / `must match "^[a-zA-Z0-9!@#$%]*$"` | The policy's secret key wasn't a valid 30-character key. Re-run and enter the original key, or recreate the policy in the console. |
 | Script blocked from running | Run `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass` in the same session, or unblock the downloaded file with `Unblock-File .\EPM-CopySetConfiguration.ps1`. |
 
 For anything else, check the `Detail` column in `Report.csv`. It contains the full API error message.

@@ -63,6 +63,10 @@ $script:AccessToken        = $null
 $script:TokenExpiry        = [datetime]::MinValue
 $script:ApiBase            = $null
 
+# -NoTypeInformation is needed on 5.1 and obsolete (warns) on 7.x
+$CsvArgs = @{ Encoding = 'UTF8' }
+if ($PSVersionTable.PSVersion.Major -lt 6) { $CsvArgs.NoTypeInformation = $true }
+
 #==============================================================================
 # HELPER FUNCTIONS
 #==============================================================================
@@ -346,6 +350,25 @@ function Clear-ApplicationIds {
                 $app.Id = $script:EmptyGuid
             }
         }
+    }
+}
+
+function Clear-RuleIds {
+    # Nested rules (e.g. the restriction rules under AccessControl) must be created with empty Ids,
+    # otherwise EPM returns "You cannot create a new restriction rule while providing an Id".
+    # Dialog references (UI* properties) are left alone.
+    param($Node)
+    if ($null -eq $Node) { return }
+    if ($Node -is [System.Management.Automation.PSCustomObject]) {
+        foreach ($prop in @($Node.PSObject.Properties)) {
+            if ($prop.Name -like 'UI*') { continue }
+            if ($prop.Name -eq 'Id' -and $prop.Value -is [string]) { $prop.Value = $script:EmptyGuid }
+            elseif ($null -ne $prop.Value -and -not ($prop.Value -is [string])) { Clear-RuleIds -Node $prop.Value }
+        }
+        return
+    }
+    if ($Node -is [System.Collections.IList]) {
+        foreach ($item in $Node) { Clear-RuleIds -Node $item }
     }
 }
 
@@ -633,6 +656,11 @@ function Add-ReportRow {
 
 $policiesToCreate = New-Object System.Collections.ArrayList
 $sourceAgentConfig = $null
+$policyMap = @{}                # source policy ID -> destination policy ID (for policy-to-policy references)
+$sourcePolicyIds = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+$sourcePolicyNameById = @{}
+$destPolicyByName = @{}
+$secretKeyPattern = '^[a-zA-Z0-9!@#$%]{30}$'
 
 if ($copyPolicies) {
     Write-Host ""
@@ -651,7 +679,10 @@ if ($copyPolicies) {
     if (-not $exportOnly) {
         Write-Host "Retrieving policy list from destination set (to detect duplicates)..." -ForegroundColor Cyan
         try {
-            foreach ($d in (Get-AllPolicySummaries -SetId $destSet.Id)) { [void]$destNames.Add([string]$d.PolicyName) }
+            foreach ($d in (Get-AllPolicySummaries -SetId $destSet.Id)) {
+                [void]$destNames.Add([string]$d.PolicyName)
+                $destPolicyByName[[string]$d.PolicyName] = [string]$d.PolicyId
+            }
             Write-Host "  Found $($destNames.Count) policies in destination set." -ForegroundColor Gray
         }
         catch {
@@ -668,6 +699,10 @@ if ($copyPolicies) {
         $name = [string]$summary.PolicyName
         $type = [int]$summary.PolicyType
         Write-Host ("[{0}/{1}] {2}" -f $index, $ordered.Count, $name) -ForegroundColor Gray
+        [void]$sourcePolicyIds.Add([string]$summary.PolicyId)
+        $sourcePolicyNameById[[string]$summary.PolicyId] = $name
+        # If a policy of this name already exists, other policies that reference it will point at that one
+        if ($destPolicyByName.ContainsKey($name)) { $policyMap[[string]$summary.PolicyId] = $destPolicyByName[$name] }
 
         if ($script:UnsupportedTypes -contains $type) {
             Add-ReportRow -Category 'Policy' -Name $name -SourceId $summary.PolicyId -Result 'Skipped' -Detail "Default policy type $type is not supported by the Create policy API"
@@ -719,12 +754,69 @@ if ($copyPolicies) {
             $note = 'Created INACTIVE and applied to ALL computers - re-target before activating'
         }
 
+        if ($body.PSObject.Properties.Name -contains 'AccessControl') { Clear-RuleIds -Node $body.AccessControl }
+
+        # Some policy types (e.g. the Privilege Cloud integration) hold a secret key that EPM only
+        # returns encrypted. The create API needs the original key, so it must be entered again.
+        if ($body.PSObject.Properties.Name -contains 'SecretKey' -and -not ([string]$body.SecretKey -cmatch $secretKeyPattern)) {
+            Write-Host ""
+            Write-Host "Policy '$name' contains a secret key, which EPM only returns in encrypted form." -ForegroundColor Yellow
+            Write-Host 'To copy this policy, enter its original 30-character secret key (letters, digits and !@#$%).' -ForegroundColor Yellow
+            $plainKey = $null
+            for ($try = 1; $try -le 3 -and -not $plainKey; $try++) {
+                $candidate = ConvertTo-PlainText -Secure (Read-Host "Secret key for '$name' (press Enter to skip this policy)" -AsSecureString)
+                if ([string]::IsNullOrEmpty($candidate)) { break }
+                if ($candidate -cmatch $secretKeyPattern) { $plainKey = $candidate }
+                else { Write-Host '  The key must be exactly 30 characters: letters, digits and !@#$%.' -ForegroundColor Yellow }
+            }
+            $candidate = $null
+            if (-not $plainKey) {
+                Add-ReportRow -Category 'Policy' -Name $name -SourceId $summary.PolicyId -Result 'Skipped' -Detail 'Secret key is only returned encrypted and was not re-entered - recreate this policy in the console'
+                continue
+            }
+            $body.SecretKey = $plainKey
+            $plainKey = $null
+        }
+
         [void]$destNames.Add($newName)
         [void]$policiesToCreate.Add([PSCustomObject]@{
-            Name = $newName; SourceName = $name; SourceId = $summary.PolicyId
+            Name = $newName; SourceName = $name; SourceId = [string]$summary.PolicyId
             PolicyType = $type; Action = $summary.Action; IsActive = $summary.IsActive
             Body = $body; Note = $note
         })
+    }
+
+    # Policies can reference other policies (e.g. a FILE_ORIGIN pattern's softwareDistributorId points at a
+    # Software Distributor policy). Create referenced policies first so their new IDs can be substituted.
+    $createIds = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    foreach ($p in $policiesToCreate) { [void]$createIds.Add($p.SourceId) }
+    $depsById = @{}
+    $referenced = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    foreach ($p in $policiesToCreate) {
+        $refs = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+        Add-GuidStrings -Node $p.Body -Collector $refs
+        $deps = @($refs | Where-Object { $_ -ne $p.SourceId -and $createIds.Contains($_) })
+        $depsById[$p.SourceId] = $deps
+        foreach ($d in $deps) { [void]$referenced.Add($d) }
+    }
+    if ($referenced.Count -gt 0) {
+        $placed = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+        $remaining = New-Object System.Collections.ArrayList
+        [void]$remaining.AddRange(@($policiesToCreate))
+        $sorted = New-Object System.Collections.ArrayList
+        while ($remaining.Count -gt 0) {
+            $next = $null
+            foreach ($p in $remaining) {
+                if (@($depsById[$p.SourceId] | Where-Object { -not $placed.Contains($_) }).Count -eq 0) { $next = $p; break }
+            }
+            if ($null -eq $next) { $next = $remaining[0] }   # circular reference - keep original order
+            [void]$sorted.Add($next)
+            [void]$placed.Add($next.SourceId)
+            $remaining.Remove($next)
+        }
+        $policiesToCreate = $sorted
+        $names = @($referenced | ForEach-Object { $sourcePolicyNameById[$_] })
+        Write-Host "  Referenced by other policies, so created first: $($names -join '; ')" -ForegroundColor Gray
     }
 
     $policyExportPath = Join-Path $outDir "SourcePolicies_$($sourceSet.Id).json"
@@ -843,7 +935,7 @@ if ($copyAgentConfig) {
 
 if ($exportOnly) {
     $reportPath = Join-Path $outDir 'Report.csv'
-    if ($report.Count -gt 0) { $report | Export-Csv -Path $reportPath -NoTypeInformation -Encoding UTF8 }
+    if ($report.Count -gt 0) { $report | Export-Csv -Path $reportPath @CsvArgs }
     Write-Host ""
     Write-Banner "EXPORT COMPLETE" 'Green'
     Write-Host "Files saved to: $outDir" -ForegroundColor Gray
@@ -875,7 +967,8 @@ if ($copyPolicies) {
         foreach ($p in $policiesToCreate) {
             if ($shown -ge 100) { Write-Host "  ... and $($policiesToCreate.Count - 100) more" -ForegroundColor Gray; break }
             $displayName = if ($p.Name.Length -gt 44) { $p.Name.Substring(0, 41) + '...' } else { $p.Name }
-            $active = if ($p.Note) { 'No*' } else { [string]$p.IsActive }            Write-Host ("  {0,-45} {1,-6} {2,-7} {3,-7}" -f $displayName, $p.PolicyType, $p.Action, $active) -ForegroundColor Gray
+            $active = if ($p.Note) { 'No*' } else { [string]$p.IsActive }
+            Write-Host ("  {0,-45} {1,-6} {2,-7} {3,-7}" -f $displayName, $p.PolicyType, $p.Action, $active) -ForegroundColor Gray
             $shown++
         }
         if (@($policiesToCreate | Where-Object { $_.Note }).Count -gt 0) {
@@ -991,7 +1084,7 @@ if ($copyPolicies -and $groupsToCreate.Count -gt 0) {
     }
     $groupMapPath = Join-Path $outDir 'ApplicationGroupMap.csv'
     $groupMap.GetEnumerator() | ForEach-Object { [PSCustomObject]@{ SourceGroupId = $_.Key; DestinationGroupId = $_.Value } } |
-        Export-Csv -Path $groupMapPath -NoTypeInformation -Encoding UTF8
+        Export-Csv -Path $groupMapPath @CsvArgs
 }
 
 if ($copyPolicies -and $policiesToCreate.Count -gt 0) {
@@ -1002,14 +1095,26 @@ if ($copyPolicies -and $policiesToCreate.Count -gt 0) {
         $current++
         Write-Host "[$current/$($policiesToCreate.Count)] Creating: $($p.Name)..." -ForegroundColor Cyan
 
-        # Rewrite source application group IDs to destination IDs, then clear inline application IDs
+        # A policy that references another source policy which was not copied would fail
+        $refs = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+        Add-GuidStrings -Node $p.Body -Collector $refs
+        $missingPolicies = @($refs | Where-Object { $_ -ne $p.SourceId -and $sourcePolicyIds.Contains($_) -and -not $policyMap.ContainsKey($_) } | ForEach-Object { $sourcePolicyNameById[$_] })
+        if ($missingPolicies.Count -gt 0) {
+            Write-Host "  [SKIPPED] Referenced policy not copied: $($missingPolicies -join '; ')" -ForegroundColor Yellow
+            Add-ReportRow -Category 'Policy' -Name $p.Name -SourceId $p.SourceId -Result 'Skipped' -Detail "Referenced policy not copied: $($missingPolicies -join '; ')"
+            continue
+        }
+
+        # Rewrite source application group and policy IDs to destination IDs, then clear inline application IDs
         Update-GuidReferences -Node $p.Body -Map $groupMap
+        Update-GuidReferences -Node $p.Body -Map $policyMap
         Clear-ApplicationIds -Body $p.Body -KeepIds $destGroupIds
 
         $dialogNote = ''
         try {
             $response = Invoke-CreateWithDialogFallback -Path "/Sets/$($destSet.Id)/Policies/Server" -Body $p.Body -Notes ([ref]$dialogNote)
             $newId = Get-NewObjectId -Response $response
+            if ($newId) { $policyMap[$p.SourceId] = $newId }
             Write-Host "  [OK] Created $newId" -ForegroundColor Green
             $detail = (@($p.Note, $dialogNote) | Where-Object { $_ }) -join ' | '
             Add-ReportRow -Category 'Policy' -Name $p.Name -SourceId $p.SourceId -Result 'Created' -NewId $newId -Detail $detail
@@ -1026,7 +1131,7 @@ if ($copyPolicies -and $policiesToCreate.Count -gt 0) {
 #==============================================================================
 
 $reportPath = Join-Path $outDir 'Report.csv'
-$report | Export-Csv -Path $reportPath -NoTypeInformation -Encoding UTF8
+$report | Export-Csv -Path $reportPath @CsvArgs
 
 $created       = @($report | Where-Object { $_.Category -eq 'Policy' -and $_.Result -eq 'Created' }).Count
 $groupsCreated = @($report | Where-Object { $_.Category -eq 'AppGroup' -and $_.Result -eq 'Created' }).Count
