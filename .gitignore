@@ -1,5 +1,7 @@
 .DS_Store
 Intune Uninstall then Install/IntuneUpgradeScriptPANW
 
-# EPM-Import Agent Policy XML: never commit customer policy files
+# EPM-Import Agent Policy XML: never commit customer policy files or generated output
 EPM-Import Agent Policy XML/*.xml
+EPM-Import Agent Policy XML/*.epmp
+EPM-Import Agent Policy XML/*_REPORT.md

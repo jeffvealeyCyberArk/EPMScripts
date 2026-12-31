@@ -1,31 +1,37 @@
-# EPM Agent Configuration Import from Agent Policy XML
+# EPM Import from Agent Policy XML
 
-`EPM-ImportAgentConfigFromXML.ps1` takes the **agent configuration** and **exclusion lists** from an endpoint's agent policy file (`vf_policies.xml`). It applies them to the **General agent configuration** of an **Idira Endpoint Privilege Manager (EPM)** set.
+Two tools that take an EPM agent's policy file (`vf_policies.xml`) and rebuild it in an **Idira Endpoint Privilege Manager (EPM)** set.
 
-It authenticates with **OAuth2 through CyberArk Identity (ISPSS)** and runs on **Windows PowerShell 5.1** and **PowerShell 7.x** (Windows, macOS and Linux).
+| Tool | What it does | How it gets into EPM |
+|---|---|---|
+| `EPM-ConvertPolicyXmlToEpmp.py` | Converts the **application policies** and **application groups** into an `.epmp` policy export file | You import the `.epmp` file in the EPM console |
+| `EPM-ImportAgentConfigFromXML.ps1` | Applies the **agent configuration** and **exclusion lists** to a set's General agent configuration | REST API, with OAuth2 through CyberArk Identity (ISPSS). Runs on Windows PowerShell 5.1 and PowerShell 7.x (Windows, macOS and Linux). |
 
-Use it when the configuration exists only on an endpoint. For example:
+Use them when the policies and configuration exist only on an endpoint. For example:
 - a set was deleted and there is no backup
 - you are migrating from another EPM tenant or server you can no longer reach
 - you want to rebuild a customer's configuration in a lab
 
-If you still have access to the source set, use [EPM-Copy Set Configuration](../EPM-Copy%20Set%20Configuration) or [EPM-Backup Set Configuration](../EPM-Backup%20Set%20Configuration) instead. They copy the configuration directly, with no mapping.
+If you still have access to the source set, use [EPM-Copy Set Configuration](../EPM-Copy%20Set%20Configuration) or [EPM-Backup Set Configuration](../EPM-Backup%20Set%20Configuration) instead. They copy more, directly, with no conversion.
 
-> **Disclaimer:** This is a sample script provided for educational purposes only. Use it at your own risk. The author assumes no liability for any damages or issues caused by its use. Test against a non-production set first.
+> **Disclaimer:** These are sample scripts provided for educational purposes only. Use them at your own risk. The author assumes no liability for any damages or issues caused by their use. Test against a non-production set first.
 
 ---
 
 ## Table of contents
 
-- [What it imports](#what-it-imports)
-- [What it does not import](#what-it-does-not-import)
+- [What is imported](#what-is-imported)
+- [What is not imported](#what-is-not-imported)
 - [Prerequisites](#prerequisites)
 - [Tutorial](#tutorial)
   - [Step 1: Get vf_policies.xml from an endpoint](#step-1-get-vf_policiesxml-from-an-endpoint)
-  - [Step 2: Preview the changes offline](#step-2-preview-the-changes-offline-optional)
-  - [Step 3: Apply the configuration to the set](#step-3-apply-the-configuration-to-the-set)
-  - [Step 4: Finish in the console](#step-4-finish-in-the-console)
-- [How it works](#how-it-works)
+  - [Step 2: Convert the policies to an .epmp file](#step-2-convert-the-policies-to-an-epmp-file)
+  - [Step 3: Import the .epmp file in the console](#step-3-import-the-epmp-file-in-the-console)
+  - [Step 4: Preview the agent configuration offline](#step-4-preview-the-agent-configuration-offline-optional)
+  - [Step 5: Apply the agent configuration to the set](#step-5-apply-the-agent-configuration-to-the-set)
+  - [Step 6: Finish in the console](#step-6-finish-in-the-console)
+- [How the policy conversion works](#how-the-policy-conversion-works)
+- [How the agent configuration import works](#how-the-agent-configuration-import-works)
 - [Settings to verify](#settings-to-verify)
 - [Output files](#output-files)
 - [Troubleshooting](#troubleshooting)
@@ -34,40 +40,57 @@ If you still have access to the source set, use [EPM-Copy Set Configuration](../
 
 ---
 
-## What it imports
+## What is imported
 
-| XML content | Console location |
-|---|---|
-| `General configuration` policy: 90+ settings across agent behavior, data collection, end-user UI, policy update, IdP cache, step-up, Entra ID, video recording, challenge-response and Linux/macOS settings | Matching settings in the General agent configuration |
-| `[EXCLUDE FILES POLICY]` | Agent behavior > Exclude files from protection (Windows) |
-| `[EXCLUDE PATHS POLICY MAC]` | Agent behavior > Exclude files from protection (macOS) |
-| `[IGNORED LOCATIONS FOR NEW APPS POLICY]` | Data collection > Exclude new files from the Application Catalog and Inbox |
-| `[EXCLUDE FILES POLICY EAGLES]` | Data collection > Threat Protection excluded applications |
+| XML content | Tool | Result |
+|---|---|---|
+| Allow, Block, Elevate and Elevate-if-necessary application policies, including the built-in Allow / Block / Elevate group policies | Converter | Policies in the `.epmp` file |
+| Application groups (e.g. QuickStart Browsers, QuickStart Content Handlers) | Converter | App groups in the `.epmp` file |
+| `General configuration` policy: 90+ settings across agent behavior, data collection, end-user UI, policy update, IdP cache, step-up, Entra ID, video recording, challenge-response and Linux/macOS settings | Import script | Matching settings in the General agent configuration |
+| `[EXCLUDE FILES POLICY]` | Import script | Agent behavior > Exclude files from protection (Windows) |
+| `[EXCLUDE PATHS POLICY MAC]` | Import script | Agent behavior > Exclude files from protection (macOS) |
+| `[IGNORED LOCATIONS FOR NEW APPS POLICY]` | Import script | Data collection > Exclude new files from the Application Catalog and Inbox |
+| `[EXCLUDE FILES POLICY EAGLES]` | Import script | Data collection > Threat Protection excluded applications |
 
-The script changes only settings that have a known console equivalent. Every other value in the set's configuration is left as it is.
+The import script changes only settings that have a known console equivalent. Every other value in the set's configuration is left as it is.
 
 **Exclusion lists** can be applied in two modes:
 - **Merge** (recommended) adds the XML entries that are missing and keeps the set's existing entries.
 - **Replace** makes each list match the XML exactly.
 
-## What it does not import
+## What is not imported
 
-| Item | Why |
+Both tools list these items in their reports so you can set them up by hand.
+
+| Item | What to do |
 |---|---|
-| Application policies, application groups, trusted sources | This script handles the agent configuration only. Recreate the policies in the console, or copy them from another set with [EPM-Copy Set Configuration](../EPM-Copy%20Set%20Configuration). |
+| Built-in trusted Software Updaters and Software Distributors (SCCM, Intune, Windows Update, Google Updater, ...) | Activate them under **Trusted Sources** in the console |
+| Trusted sources by publisher signature | Create a Trusted Source (Publisher) in the console |
+| UAC monitoring, Developer Applications policy | Recreate them in the console. The Developer Applications **app group** is converted. |
+| Computer targeting | The XML comes from a single agent and carries no targets. All policies are applied to all computers. |
+| Custom end-user dialogs | Default dialogs are used |
 | Secrets: Entra ID client secret, challenge-response passphrase, video share password, support-file password | The XML only holds them encrypted for the agent. They are reported as `NotTransferable`. Re-enter them in the console. |
 | Agent-only tuning values (connection timeouts, event queue sizes, telemetry, and similar) | They have no console setting. They are reported as `NotMapped`. |
 | Fields of features that are **disabled** in the XML (for example Entra ID tenant and client ID, custom IdP URLs) | Only the on/off switch is applied. The set's existing values are kept. |
-| Policy-suspension or elevation-authorization user groups, custom tray or desktop icons | Not in the XML in a usable form. If the feature is on, the script flags it. |
+| Policy-suspension or elevation-authorization user groups, custom tray or desktop icons | Not in the XML in a usable form. If the feature is on, the import script flags it. |
 
 ## Prerequisites
 
-### PowerShell
+### Python (converter)
+
+- **Python 3.8+** on Windows, macOS or Linux
+- Standard library only, so there are no packages to install.
+
+### PowerShell (import script)
 
 - Windows PowerShell **5.1** or PowerShell **7.x**
 - No extra modules are required.
 
-### CyberArk Identity / EPM
+### EPM console (Step 3)
+
+- Permission to **import policies** into the destination set
+
+### CyberArk Identity / EPM (import script)
 
 | Requirement | Notes |
 |---|---|
@@ -82,15 +105,46 @@ These are the same requirements as [EPM-Copy Set Configuration](../EPM-Copy%20Se
 
 ## Tutorial
 
-The steps below apply one endpoint's agent configuration to an EPM set. Use a **test set** the first time.
+The steps below rebuild one endpoint's policies and agent configuration in an EPM set. Use a **test set** the first time.
 
 ### Step 1: Get vf_policies.xml from an endpoint
 
 Put the XML in a working folder, e.g. `C:\EPM-Migration\vf_policies.xml`.
 
-### Step 2: Preview the changes offline (optional)
+### Step 2: Convert the policies to an .epmp file
 
-You can see exactly what the script would change before it touches EPM. Run it in offline mode against a copy of the set's current configuration, for example the `AgentConfiguration.json` saved by [EPM-Backup Set Configuration](../EPM-Backup%20Set%20Configuration):
+```powershell
+python3 .\EPM-ConvertPolicyXmlToEpmp.py C:\EPM-Migration\vf_policies.xml C:\EPM-Migration\vf_policies_converted.epmp
+```
+
+(On Windows you may need `py` or `python` instead of `python3`.)
+
+You should see something like:
+
+```
+Wrote C:\EPM-Migration\vf_policies_converted.epmp (48 policies, 6 app groups)
+Wrote C:\EPM-Migration\vf_policies_converted_REPORT.md (24 skipped, 6 warnings)
+```
+
+Open `vf_policies_converted_REPORT.md` and read these two sections:
+- **Warnings** lists items to check after import, for example a minimum file version that was not carried over, or an account with no SID.
+- **Not converted** lists the trusted sources and other items you will set up in Step 6.
+
+> The XML contains only the policies that were **active and applied to that computer**. To capture policies that target other computers, take the file from one of those computers too and convert it separately.
+
+### Step 3: Import the .epmp file in the console
+
+1. In the EPM console, open the destination set.
+2. Go to **Policies**, choose **Import**, and select `vf_policies_converted.epmp`.
+3. Review the imported policies. The console adds an `[IMPORTED]` prefix to policy names.
+
+Policies are imported **active** and **applied to all computers**, as they were on the source endpoint. Deactivate any you want to review before agents receive them.
+
+> **Import into an empty set, or one that does not have these policies yet.** Importing the same file twice creates duplicates.
+
+### Step 4: Preview the agent configuration offline (optional)
+
+You can see exactly what the import script would change before it touches EPM. Run it in offline mode against a copy of the set's current configuration, for example the `AgentConfiguration.json` saved by [EPM-Backup Set Configuration](../EPM-Backup%20Set%20Configuration):
 
 ```powershell
 .\EPM-ImportAgentConfigFromXML.ps1 -XmlPath C:\EPM-Migration\vf_policies.xml `
@@ -99,7 +153,7 @@ You can see exactly what the script would change before it touches EPM. Run it i
 
 Nothing is sent to EPM. You get the planned changes on screen, plus `AgentConfiguration_Proposed.json` and `ChangeReport.csv`.
 
-### Step 3: Apply the configuration to the set
+### Step 5: Apply the agent configuration to the set
 
 ```powershell
 Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass   # if needed, this session only
@@ -108,7 +162,7 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass   # if needed, this s
 
 The script walks you through these prompts:
 
-1. **Exclusion mode:** **Merge** (recommended) or **Replace**, as described [above](#what-it-imports).
+1. **Exclusion mode:** **Merge** (recommended) or **Replace**, as described [above](#what-is-imported).
 2. **Authentication.** You are asked for the Identity tenant subdomain (e.g. `abc1234` from `abc1234.id.cyberark.cloud`), OAuth app alias, service user and password. The password is entered as a secure string and never echoed.
 3. **EPM API location:**
 
@@ -140,20 +194,41 @@ The script walks you through these prompts:
 
 > **Read the preview carefully.** If the XML has a feature turned **off** (Entra ID, a custom identity provider, challenge-response, policy suspension...), the script turns it off in the set too. It changes only the on/off switch and keeps the set's tenant, client and URL values. That matches the source endpoint, but policies in the set that rely on the feature will stop working until you turn it back on.
 
-### Step 4: Finish in the console
+### Step 6: Finish in the console
 
-1. **Secrets.** If a feature in `ChangeReport.csv` is marked `NotTransferable` and you use it, re-enter its secret.
-2. **Needs attention.** Work through the items the script listed under *Needs attention in the console*.
-3. **Inferred mappings.** Check the settings whose Note says `inferred` (see [Settings to verify](#settings-to-verify)).
-4. **Test.** Confirm on a test endpoint that it receives the updated configuration.
+1. **Trusted sources.** Activate the updaters and distributors listed under *Not converted* in the conversion report, and create any publisher trusted sources.
+2. **Policy warnings.** Work through the *Warnings* section of the conversion report.
+3. **Secrets.** If a feature in `ChangeReport.csv` is marked `NotTransferable` and you use it, re-enter its secret.
+4. **Needs attention.** Work through the items the import script listed under *Needs attention in the console*.
+5. **Inferred mappings.** Check the settings whose Note says `inferred` (see [Settings to verify](#settings-to-verify)).
+6. **Push the policies** to agents, then check on a test endpoint that it receives the policies and configuration.
 
-**To roll back**, use the backup file from Step 3 with [EPM-Backup Set Configuration](../EPM-Backup%20Set%20Configuration) restore, or PUT it to `/Sets/{setId}/Policies/AgentConfiguration/{setId}`.
+**To roll back the agent configuration**, use the backup file from Step 5 with [EPM-Backup Set Configuration](../EPM-Backup%20Set%20Configuration) restore, or PUT it to `/Sets/{setId}/Policies/AgentConfiguration/{setId}`.
 
 ---
 
-## How it works
+## How the policy conversion works
 
-The script never builds a configuration from scratch:
+The agent XML uses a different layout from the console's `.epmp` export. The mapping below was taken from QuickStart objects that exist in both formats.
+
+| XML | .epmp |
+|---|---|
+| `action` 1 / 2 / 3 / 4 | `Action` Allow / Block / Elevate / Elevate if necessary (`PolicyType` 11) |
+| `order` (e.g. 430, 220) | `Priority` (40, 20). The built-in group policies get 40. |
+| `<Executable>`, `<Script>`, `<MSI>` | `applicationType` 3, 4, 5 |
+| `<ApplicationGroup>` target | `applicationType` 2, referencing the converted app group |
+| `<Publisher>` with no attributes | Publisher *starts with*, case-insensitive. This matches the console's QuickStart behaviour. |
+| Several `<Publisher>` elements | One publisher condition, values joined with `;` |
+| `<FileName hash=… hashAlgorithm="SHA256">` | `hashSHA256`. The console accepts only SHA1 in `hash` / `hashAlgorithm`. |
+| `<Parent appGroup=…>` | `PARENT_PROCESS`, referencing the converted app group |
+| `<User accountType="Group">` / `"User"` / `<IdpGroup>` | `AccountType` 7 (AD group) / 6 (AD user) / 9 (IdP group), with SID |
+| `inheritable`, `restrictFileDlg`, `token` | `childProcess`, `restrictOpenSaveFileDialog`, `securityTokenId` |
+
+New object IDs are generated, deterministically from the source IDs, so they cannot clash with the original set. Re-running the converter on the same XML produces an identical file.
+
+## How the agent configuration import works
+
+The import script never builds a configuration from scratch:
 1. It reads the set's current General agent configuration.
 2. It changes only the settings that have a known console equivalent.
 3. It sends the whole configuration back.
@@ -195,18 +270,23 @@ If the XML contains a value the script has no mapping for (for example a differe
 
 ## Output files
 
-Output goes to `Desktop\EPM-AgentConfigImport_<timestamp>` (online mode), or next to the XML (offline mode), unless you pass `-OutputFolder`.
+| File | Written by | Contents |
+|---|---|---|
+| `<name>.epmp` | Converter | Policies and application groups to import in the console |
+| `<name>_REPORT.md` | Converter | Converted policies and groups, warnings, and items to set up by hand |
+| `DestinationAgentConfiguration_BACKUP_<setId>.json` | Import script (online) | The set's configuration **before** the change. Keep this. |
+| `AgentConfiguration_Proposed*.json` | Import script | The configuration that was, or would be, sent |
+| `ChangeReport.csv` | Import script | One row per setting: `Setting`, `Result`, `Current`, `New`, `Source` (XML path), `Note` |
 
-| File | Contents |
-|---|---|
-| `DestinationAgentConfiguration_BACKUP_<setId>.json` | The set's configuration **before** the change (online mode). Keep this. |
-| `AgentConfiguration_Proposed*.json` | The configuration that was, or would be, sent |
-| `ChangeReport.csv` | One row per setting: `Setting`, `Result`, `Current`, `New`, `Source` (XML path), `Note` |
+Import-script output goes to `Desktop\EPM-AgentConfigImport_<timestamp>` (online mode), or next to the XML (offline mode), unless you pass `-OutputFolder`.
 
 ## Troubleshooting
 
 | Symptom | Likely cause / fix |
 |---|---|
+| `.epmp` import: `hashAlgorithm='SHA256' ... Only SHA1 is supported` | The file was made by an older version of the converter. Re-run the current version and import only the failed policies. |
+| `.epmp` import creates duplicate policies | The file was imported into a set that already had them. Delete the duplicates, or import into an empty set. |
+| Converter: `unsupported ... element` / `name` | The XML contains a condition type this version does not map yet. The error names the element. Open an issue with that element (remove customer data first). |
 | `No General configuration policy (action 10) found in the XML` | The file is not an agent policy file, or it is truncated. Copy it from the endpoint again. |
 | `OAuth2 authentication failed` | Check the subdomain, app alias and credentials. Confirm the service user is bound to the web app (**Tokens** tab) and assigned to an EPM role. |
 | `Could not list sets` | Wrong API location or region, or the role has no set access. You can still paste a Set ID. |
@@ -219,7 +299,7 @@ Output goes to `Desktop\EPM-AgentConfigImport_<timestamp>` (online mode), or nex
 
 ## APIs used
 
-Paths are relative to the EPM API base URL.
+Import script only (the converter makes no network calls). Paths are relative to the EPM API base URL.
 
 | Method | Path | Purpose |
 |---|---|---|
@@ -235,3 +315,4 @@ OAuth token endpoint: `https://<subdomain>.id.cyberark.cloud/oauth2/token/<appAl
 - [Get agent configuration details](https://docs.cyberark.com/epm/latest/en/content/webservices/getagentconfigurationdetails.htm)
 - [Update agent configuration](https://docs.cyberark.com/epm/latest/en/content/webservices/updateagentconfiguration.htm)
 - [Copy agent configuration to other sets and computers](https://docs.cyberark.com/epm/latest/en/content/webservices/copyconfigtootherset.htm)
+- [Application policy definitions](https://docs.cyberark.com/epm/latest/en/content/webservices/applicationpolicydefinitions.htm)
